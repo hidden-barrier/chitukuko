@@ -251,7 +251,7 @@ pub fn SourcesView() -> impl IntoView {
                     </div>
                 </div>
                 <p class="muted small">
-                    "Your tracker stores entries in data/projects.json on this server. It does not verify them. Check each entry against its source before you share it."
+                    "Your tracker is saved only in this browser. Figures come from the sources above and cannot be edited here."
                 </p>
             </div>
         </section>

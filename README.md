@@ -11,7 +11,7 @@ Development indices for Malawi: national indicators, district figures and CDF pr
 - **National indicators:** World Bank time series with CSV export.
 - **Districts:** population, CDF allocation and project counts for all 36 councils, with a map.
 - **Projects:**
-  - A personal tracker for council and CDF projects.
+  - A personal tracker: follow CDF projects and tenders in one click and see what changed. Saved in your browser.
   - Live projects from the CDF dashboard, each with its own shareable page.
   - Flags for figures worth checking, such as money spent with 0% progress.
   - Change history, recorded from the first download onwards.
@@ -40,8 +40,7 @@ Then open <http://127.0.0.1:8080>. The backend serves the built frontend, so reb
 |---|---|---|
 | `PORT` | `8080` | Port to listen on |
 | `HOST` | `127.0.0.1` | Address to listen on. Use `0.0.0.0` to accept outside connections |
-| `ADMIN_TOKEN` | not set | Admin key needed to add, edit or delete tracker entries |
-| `MALAWI_DATA_DIR` | `./data` in the project folder | Where tracker entries and change history are saved |
+| `MALAWI_DATA_DIR` | `./data` in the project folder | Where change history is saved |
 
 Back up the data folder. It is not in git.
 
@@ -66,9 +65,7 @@ This is an independent project, not a government service. Figures can differ fro
 
 The `Dockerfile` builds the frontend and backend into one image.
 
-Set `ADMIN_TOKEN` to a long random value, for example from `openssl rand -hex 24`. If the server accepts outside connections and no token is set, the tracker is read-only. **Behind a reverse proxy on the same machine, always set the token**, because the server cannot tell that visitors are remote.
-
-Tracker entries and change history are saved in `/data` inside the container. Mount persistent storage there, or they are lost when the container is replaced. This includes Render's free tier.
+The app is read-only: visitors cannot change any data. Change history is saved in `/data` inside the container. Mount persistent storage there, or it is lost when the container is replaced. This includes Render's free tier.
 
 ## Photo credits
 

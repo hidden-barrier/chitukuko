@@ -1,42 +1,9 @@
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-const STATUSES: &[&str] = &[
-    "Planned",
-    "Tendering",
-    "In progress",
-    "Completed",
-    "Stalled",
-];
-const SECTORS: &[&str] = &[
-    "Education",
-    "Health",
-    "Water",
-    "Roads",
-    "Electricity",
-    "Agriculture",
-    "Markets",
-    "Sports and creative arts",
-    "Bursaries",
-    "Women empowerment",
-    "Youth empowerment",
-    "Disaster repairs",
-    "Project management",
-    "Other",
-];
-const FUNDING: &[&str] = &[
-    "CDF community projects",
-    "CDF district-wide projects",
-    "CDF disaster repairs",
-    "CDF school bursaries",
-    "CDF women empowerment",
-    "CDF youth empowerment",
-    "CDF sports and creative arts",
-    "CDF project management",
-    "Other (not CDF)",
-];
+use crate::watch::{self, Watched};
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct Council {
@@ -126,207 +93,38 @@ struct PpdaSnapshot {
     source: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-struct Project {
-    id: u64,
-    name: String,
-    district: String,
-    ward: String,
-    constituency: String,
-    sector: String,
-    status: String,
-    budget_mwk: f64,
-    progress: u8,
-    contractor: String,
-    funding_source: String,
-    source: String,
-    notes: String,
-    updated_at: String,
+fn watch_cdf(p: &CdfProject) -> Watched {
+    Watched {
+        kind: "cdf".to_string(),
+        key: p.id.to_string(),
+        title: p.name.clone(),
+        district: p.district.clone(),
+        nickname: String::new(),
+        status: p.status_label.clone(),
+        progress: p.progress,
+        budget_mwk: p.budget_mwk,
+        spent_mwk: p.spent_mwk,
+        url: String::new(),
+    }
 }
 
-#[derive(Clone, Debug, Serialize)]
-struct ProjectInput {
-    name: String,
-    district: String,
-    ward: String,
-    constituency: String,
-    sector: String,
-    status: String,
-    budget_mwk: f64,
-    progress: u8,
-    contractor: String,
-    funding_source: String,
-    source: String,
-    notes: String,
+/// PPDA notices have no ID, so these three fields identify one.
+fn notice_key(n: &Notice) -> String {
+    format!("{}|{}|{}", n.kind, n.reference, n.title)
 }
 
-#[derive(Clone, PartialEq)]
-struct FormState {
-    id: Option<u64>,
-    name: String,
-    district: String,
-    ward: String,
-    constituency: String,
-    sector: String,
-    status: String,
-    budget: String,
-    progress: String,
-    contractor: String,
-    funding_source: String,
-    source: String,
-    notes: String,
-}
-
-/// Cut to at most `max` bytes without splitting a character.
-/// The server checks field lengths in bytes.
-fn truncate_bytes(s: &str, max: usize) -> String {
-    let mut end = s.len().min(max);
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
-}
-
-impl FormState {
-    fn empty(district: String) -> Self {
-        Self {
-            id: None,
-            name: String::new(),
-            district,
-            ward: String::new(),
-            constituency: String::new(),
-            sector: "Other".to_string(),
-            status: "Planned".to_string(),
-            budget: String::new(),
-            progress: "0".to_string(),
-            contractor: String::new(),
-            funding_source: "CDF community projects".to_string(),
-            source: String::new(),
-            notes: String::new(),
-        }
-    }
-
-    fn from_project(p: &Project) -> Self {
-        Self {
-            id: Some(p.id),
-            name: p.name.clone(),
-            district: p.district.clone(),
-            ward: p.ward.clone(),
-            constituency: p.constituency.clone(),
-            sector: if SECTORS.contains(&p.sector.as_str()) {
-                p.sector.clone()
-            } else {
-                "Other".to_string()
-            },
-            status: p.status.clone(),
-            budget: format!("{:.0}", p.budget_mwk),
-            progress: p.progress.to_string(),
-            contractor: p.contractor.clone(),
-            funding_source: if FUNDING.contains(&p.funding_source.as_str()) {
-                p.funding_source.clone()
-            } else {
-                "Other (not CDF)".to_string()
-            },
-            source: p.source.clone(),
-            notes: p.notes.clone(),
-        }
-    }
-
-    /// Start a tracker entry from a project on the CDF dashboard.
-    fn from_cdf(p: &CdfProject) -> Self {
-        let name = truncate_bytes(&p.name, 160);
-        let mut notes = String::new();
-        if !p.description.is_empty() {
-            notes.push_str(&p.description.chars().take(400).collect::<String>());
-            if p.description.chars().count() > 400 {
-                notes.push_str("...");
-            }
-        }
-        if !p.location.is_empty() {
-            if !notes.is_empty() {
-                notes.push(' ');
-            }
-            notes.push_str(&format!("Location: {}.", p.location));
-        }
-        Self {
-            id: None,
-            name,
-            district: p.district.clone(),
-            // The dashboard gives a location, not a ward. It goes in the notes.
-            ward: String::new(),
-            constituency: if p.constituency.is_empty() {
-                "District-wide".to_string()
-            } else {
-                p.constituency.clone()
-            },
-            sector: tracker_sector_from_site(&p.sector),
-            status: tracker_status_from_site(&p.status).to_string(),
-            budget: format!("{:.0}", p.budget_mwk),
-            progress: p.progress.min(100).to_string(),
-            contractor: String::new(),
-            funding_source: if p.coverage == "district" {
-                "CDF district-wide projects".to_string()
-            } else {
-                "CDF community projects".to_string()
-            },
-            source: format!("CDF dashboard project #{} ({})", p.id, p.url),
-            notes,
-        }
-    }
-
-    /// Start a tracker entry from a PPDA procurement notice.
-    fn from_notice(n: &Notice) -> Self {
-        let name = truncate_bytes(&n.title, 160);
-        let mut notes = format!("{} - {}.", n.kind_label, n.institution);
-        if !n.closing_date.is_empty() {
-            notes.push_str(&format!(" Closing date: {}.", n.closing_date));
-        }
-        if !n.financial_year.is_empty() {
-            notes.push_str(&format!(" Financial year: {}.", n.financial_year));
-        }
-        let reference = if n.reference.is_empty() {
-            "no reference".to_string()
-        } else {
-            n.reference.clone()
-        };
-        let source = if n.url.is_empty() {
-            format!(
-                "PPDA {} {} (https://ppda.mw/tenders)",
-                n.kind_label.to_lowercase(),
-                reference
-            )
-        } else {
-            format!(
-                "PPDA {} {} ({})",
-                n.kind_label.to_lowercase(),
-                reference,
-                n.url
-            )
-        };
-        let upper = n.reference.to_uppercase();
-        Self {
-            id: None,
-            name,
-            district: n.district.clone(),
-            ward: String::new(),
-            constituency: String::new(),
-            sector: "Other".to_string(),
-            status: match n.kind.as_str() {
-                "award" => "In progress",
-                _ => "Tendering",
-            }
-            .to_string(),
-            budget: "0".to_string(),
-            progress: "0".to_string(),
-            contractor: String::new(),
-            funding_source: if upper.contains("CDF") {
-                "CDF community projects".to_string()
-            } else {
-                "Other (not CDF)".to_string()
-            },
-            source,
-            notes,
-        }
+fn watch_notice(n: &Notice) -> Watched {
+    Watched {
+        kind: "ppda".to_string(),
+        key: notice_key(n),
+        title: n.title.clone(),
+        district: n.district.clone(),
+        nickname: String::new(),
+        status: n.kind_label.clone(),
+        progress: 0,
+        budget_mwk: 0.0,
+        spent_mwk: 0.0,
+        url: n.url.clone(),
     }
 }
 
@@ -340,42 +138,6 @@ fn cdf_badge_class(status: &str) -> &'static str {
         "stalled_suspended" | "abandoned" | "delayed" => "badge-stalled",
         _ => "badge-planned",
     }
-}
-
-fn tracker_status_from_site(status: &str) -> &'static str {
-    match status {
-        "procurement_stage" | "procurement_tendering" => "Tendering",
-        "contractor_awarded" | "mobilization" | "implementation_ongoing" | "under_construction"
-        | "commissioning" | "delayed" => "In progress",
-        "completed_practical_completion" | "closed_fully_completed" | "operational_in_use"
-        | "under_defects_liability" => "Completed",
-        "stalled_suspended" | "abandoned" => "Stalled",
-        _ => "Planned",
-    }
-}
-
-fn tracker_sector_from_site(sector: &str) -> String {
-    let mapped = match sector {
-        "Education" => "Education",
-        "Health" | "Nutrition" => "Health",
-        "Water and Sanitation" => "Water",
-        "Transport" => "Roads",
-        "Energy" => "Electricity",
-        "Agriculture" | "Fisheries" | "Forestry" | "Irrigation" => "Agriculture",
-        "Trade" => "Markets",
-        "Youth and Sports" | "Culture" => "Sports and creative arts",
-        "Gender" => "Women empowerment",
-        "Disaster Management" => "Disaster repairs",
-        _ => "Other",
-    };
-    mapped.to_string()
-}
-
-/// Read the CDF dashboard project number from a tracker entry's source text.
-fn tracked_cdf_id(p: &Project) -> Option<u64> {
-    let rest = p.source.split("CDF dashboard project #").nth(1)?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
 }
 
 fn group_thousands(n: i64) -> String {
@@ -420,16 +182,6 @@ pub(crate) fn fmt_mwk(v: f64) -> String {
     }
 }
 
-fn status_class(status: &str) -> &'static str {
-    match status {
-        "Completed" => "badge-done",
-        "In progress" => "badge-active",
-        "Tendering" => "badge-tender",
-        "Stalled" => "badge-stalled",
-        _ => "badge-planned",
-    }
-}
-
 async fn server_error(resp: gloo_net::http::Response) -> String {
     let status = resp.status();
     match resp.json::<serde_json::Value>().await {
@@ -440,25 +192,6 @@ async fn server_error(resp: gloo_net::http::Response) -> String {
             .unwrap_or_else(|| format!("Server error: HTTP {status}")),
         Err(_) => format!("Server error: HTTP {status}"),
     }
-}
-
-#[derive(Deserialize)]
-struct ProjectsWrap {
-    projects: Vec<Project>,
-}
-
-async fn fetch_projects() -> Result<Vec<Project>, String> {
-    let resp = Request::get("/api/projects")
-        .send()
-        .await
-        .map_err(|e| format!("Could not reach the server: {e}"))?;
-    if !resp.ok() {
-        return Err(server_error(resp).await);
-    }
-    resp.json::<ProjectsWrap>()
-        .await
-        .map(|w| w.projects)
-        .map_err(|e| format!("Bad project data from the server: {e}"))
 }
 
 async fn fetch_reference() -> Result<Reference, String> {
@@ -500,37 +233,12 @@ async fn fetch_ppda() -> Result<PpdaSnapshot, String> {
         .map_err(|e| format!("Bad PPDA data from the server: {e}"))
 }
 
-fn on_edit(
-    form: WriteSignal<Option<FormState>>,
-    set: fn(&mut FormState, String),
-) -> impl FnMut(web_sys::Event) + Copy {
-    move |ev| {
-        let value = event_target_value(&ev);
-        form.update(|f| {
-            if let Some(s) = f {
-                set(s, value);
-            }
-        });
-    }
-}
-
 #[component]
 pub fn ProjectsTracker() -> impl IntoView {
-    let (projects, set_projects) = signal(Vec::<Project>::new());
+    let watched = watch::watchlist();
     let (reference, set_reference) = signal(None::<Reference>);
-    let (error, set_error) = signal(None::<String>);
     let (ref_error, set_ref_error) = signal(None::<String>);
-    let (loading, set_loading) = signal(true);
     let (section, set_section) = signal(String::from("tracker"));
-    let (district, set_district) = signal(String::from("All"));
-    let (status, set_status) = signal(String::from("All"));
-    let (sector, set_sector) = signal(String::from("All"));
-    let (search, set_search) = signal(String::new());
-    let (form, set_form) = signal(None::<FormState>);
-    let (form_error, set_form_error) = signal(None::<String>);
-    let (saving, set_saving) = signal(false);
-    let (admin_key, set_admin_key) = signal(String::new());
-    let (notice, set_notice) = signal(None::<String>);
     let (cdf, set_cdf) = signal(None::<CdfSnapshot>);
     let (cdf_loading, set_cdf_loading) = signal(true);
     let (cdf_error, set_cdf_error) = signal(None::<String>);
@@ -547,19 +255,6 @@ pub fn ProjectsTracker() -> impl IntoView {
     let (ppda_scope, set_ppda_scope) = signal(String::from("councils"));
     let (ppda_search, set_ppda_search) = signal(String::new());
     let (ppda_limit, set_ppda_limit) = signal(20usize);
-
-    let reload = move || {
-        spawn_local(async move {
-            match fetch_projects().await {
-                Ok(list) => {
-                    set_projects.set(list);
-                    set_error.set(None);
-                }
-                Err(e) => set_error.set(Some(e)),
-            }
-            set_loading.set(false);
-        });
-    };
 
     spawn_local(async move {
         match fetch_reference().await {
@@ -587,33 +282,6 @@ pub fn ProjectsTracker() -> impl IntoView {
         }
         set_ppda_loading.set(false);
     });
-    reload();
-
-    let filtered = move || -> Vec<Project> {
-        let f_district = district.get();
-        let f_status = status.get();
-        let f_sector = sector.get();
-        let q = search.get().trim().to_lowercase();
-        projects
-            .get()
-            .into_iter()
-            .filter(|p| {
-                (f_district == "All" || p.district == f_district)
-                    && (f_status == "All" || p.status == f_status)
-                    && (f_sector == "All" || p.sector == f_sector)
-                    && (q.is_empty()
-                        || p.name.to_lowercase().contains(&q)
-                        || p.ward.to_lowercase().contains(&q)
-                        || p.constituency.to_lowercase().contains(&q)
-                        || p.contractor.to_lowercase().contains(&q)
-                        || p.district.to_lowercase().contains(&q))
-            })
-            .collect()
-    };
-
-    let text = move |getter: fn(&FormState) -> String| {
-        move || form.get().map(|s| getter(&s)).unwrap_or_default()
-    };
 
     // CDF projects with council, status and search filters, but not the sector filter.
     let cdf_base = move || -> Vec<CdfProject> {
@@ -648,23 +316,6 @@ pub fn ProjectsTracker() -> impl IntoView {
             .collect()
     };
 
-    let track = move |p: CdfProject| {
-        set_form.set(Some(FormState::from_cdf(&p)));
-        set_form_error.set(None);
-        set_notice.set(Some(
-            "Copied into your tracker. Add the ward, then save.".to_string(),
-        ));
-        set_section.set(String::from("tracker"));
-        request_animation_frame(move || {
-            if let Some(el) = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.query_selector(".form-panel").ok().flatten())
-            {
-                el.scroll_into_view();
-            }
-        });
-    };
-
     let ppda_filtered = move || -> Vec<Notice> {
         let Some(snap) = ppda.get() else {
             return Vec::new();
@@ -685,167 +336,6 @@ pub fn ProjectsTracker() -> impl IntoView {
             .collect()
     };
 
-    let track_notice = move |n: Notice| {
-        set_form.set(Some(FormState::from_notice(&n)));
-        set_form_error.set(None);
-        set_notice.set(Some(
-            "Copied into your tracker. Add the ward and constituency, then save.".to_string(),
-        ));
-        set_section.set(String::from("tracker"));
-        request_animation_frame(move || {
-            if let Some(el) = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.query_selector(".form-panel").ok().flatten())
-            {
-                el.scroll_into_view();
-            }
-        });
-    };
-
-    let open_new = move |_| {
-        let d = district.get_untracked();
-        set_form.set(Some(FormState::empty(if d == "All" { String::new() } else { d })));
-        set_form_error.set(None);
-        set_notice.set(None);
-        set_section.set(String::from("tracker"));
-        request_animation_frame(move || {
-            if let Some(el) = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.query_selector(".form-panel").ok().flatten())
-            {
-                el.scroll_into_view();
-            }
-        });
-    };
-
-    let save = move |_| {
-        let Some(f) = form.get() else { return };
-        let budget_text = f.budget.trim().replace([',', ' '], "");
-        let budget_text = if budget_text.is_empty() { "0" } else { budget_text.as_str() };
-        let budget = match budget_text.parse::<f64>() {
-            Ok(b) if b.is_finite() && b >= 0.0 => b,
-            _ => {
-                set_form_error.set(Some(
-                    "Budget must be a number of 0 or more, in kwacha.".to_string(),
-                ));
-                return;
-            }
-        };
-        let progress = match f.progress.trim().parse::<u32>() {
-            Ok(p) if p <= 100 => p as u8,
-            _ => {
-                set_form_error.set(Some(
-                    "Progress must be a whole number from 0 to 100.".to_string(),
-                ));
-                return;
-            }
-        };
-        if f.name.trim().is_empty()
-            || f.district.is_empty()
-            || f.ward.trim().is_empty()
-            || f.constituency.trim().is_empty()
-            || f.source.trim().is_empty()
-        {
-            set_form_error.set(Some(
-                "Fill in the project name, council, ward, constituency and source.".to_string(),
-            ));
-            return;
-        }
-        let input = ProjectInput {
-            name: f.name.trim().to_string(),
-            district: f.district.clone(),
-            ward: f.ward.trim().to_string(),
-            constituency: f.constituency.trim().to_string(),
-            sector: f.sector.clone(),
-            status: f.status.clone(),
-            budget_mwk: budget,
-            progress,
-            contractor: f.contractor.trim().to_string(),
-            funding_source: f.funding_source.clone(),
-            source: f.source.trim().to_string(),
-            notes: f.notes.trim().to_string(),
-        };
-        let editing = f.id;
-        set_form_error.set(None);
-        set_saving.set(true);
-        let key = admin_key.get_untracked();
-        spawn_local(async move {
-            let sent = match editing {
-                Some(id) => match Request::put(&format!("/api/projects/{id}"))
-                    .header("x-admin-token", &key)
-                    .json(&input) {
-                    Ok(req) => req.send().await,
-                    Err(e) => {
-                        set_saving.set(false);
-                        set_form_error.set(Some(format!("Could not build the request: {e}")));
-                        return;
-                    }
-                },
-                None => match Request::post("/api/projects")
-                    .header("x-admin-token", &key)
-                    .json(&input)
-                {
-                    Ok(req) => req.send().await,
-                    Err(e) => {
-                        set_saving.set(false);
-                        set_form_error.set(Some(format!("Could not build the request: {e}")));
-                        return;
-                    }
-                },
-            };
-            let resp = match sent {
-                Ok(r) => r,
-                Err(e) => {
-                    set_saving.set(false);
-                    set_form_error.set(Some(format!("Could not reach the server: {e}")));
-                    return;
-                }
-            };
-            set_saving.set(false);
-            if resp.ok() {
-                set_form.set(None);
-                set_notice.set(Some(
-                    if editing.is_some() {
-                        "Project updated."
-                    } else {
-                        "Added to your tracker."
-                    }
-                    .to_string(),
-                ));
-                reload();
-            } else {
-                set_form_error.set(Some(server_error(resp).await));
-            }
-        });
-    };
-
-    let delete = move |id: u64| {
-        let ok = web_sys::window()
-            .and_then(|w| {
-                w.confirm_with_message("Delete this project? This cannot be undone.")
-                    .ok()
-            })
-            .unwrap_or(false);
-        if !ok {
-            return;
-        }
-        let key = admin_key.get_untracked();
-        spawn_local(async move {
-            match Request::delete(&format!("/api/projects/{id}"))
-                .header("x-admin-token", &key)
-                .send()
-                .await
-            {
-                Ok(r) if r.ok() || r.status() == 404 => {
-                    set_notice.set(Some("Project deleted.".to_string()));
-                    reload();
-                }
-                Ok(r) => set_error.set(Some(server_error(r).await)),
-                Err(e) => set_error.set(Some(format!("Could not reach the server: {e}"))),
-            }
-        });
-    };
-
     view! {
         <section class="panel">
             <div class="page-hero">
@@ -854,28 +344,18 @@ pub fn ProjectsTracker() -> impl IntoView {
                     <span class="eyebrow">"Accountability"</span>
                     <h2>"Projects tracker"</h2>
                     <p>
-                        "Track council and CDF projects, and follow tenders. Entries are saved on this server only: always give the source."
+                        "Follow CDF projects and tenders. Your list is saved in this browser, and the figures come straight from the official sources."
                     </p>
-                </div>
-                <div class="page-hero-tools">
-                    <button class="btn" on:click=open_new>"Add to tracker"</button>
-                    <a class="btn btn-quiet" href="/api/projects.csv" download>"Download CSV"</a>
                 </div>
             </div>
 
-            {move || error.get().map(|e| view! { <div class="error">{e}</div> })}
             {move || ref_error.get().map(|e| view! { <div class="error">{e}</div> })}
-            {move || notice.get().map(|n| view! { <div class="notice">{n}</div> })}
-
             {move || {
                 reference
                     .get()
                     .map(|r| {
                         let cdf = r.cdf.clone();
-                        let selected = {
-                            let c = cdf_district.get();
-                            if c != "All" { c } else { district.get() }
-                        };
+                        let selected = cdf_district.get();
                         let council_line = r
                             .councils
                             .iter()
@@ -964,7 +444,7 @@ pub fn ProjectsTracker() -> impl IntoView {
                     class:active=move || section.get() == "tracker"
                     on:click=move |_| set_section.set(String::from("tracker"))
                 >
-                    {move || format!("My tracker ({})", projects.get().len())}
+                    {move || format!("My tracker ({})", watched.with(|w| w.len()))}
                 </button>
                 <button
                     class="subtab"
@@ -989,463 +469,167 @@ pub fn ProjectsTracker() -> impl IntoView {
             </nav>
 
             <div class:hidden=move || section.get() != "tracker">
-            <div class="filters">
-                <label class="field">
-                    <span>"Admin key (to save or delete)"</span>
-                    <input
-                        type="password"
-                        autocomplete="off"
-                        prop:value=move || admin_key.get()
-                        on:input=move |ev| set_admin_key.set(event_target_value(&ev))
-                    />
-                </label>
-            </div>
-            <div class="status-wrap">
                 {move || {
-                    let list = filtered();
-                    if list.is_empty() {
-                        return ().into_any();
-                    }
-                    let total = list.len();
-                    let count = |s: &str| list.iter().filter(|p| p.status == s).count();
-                    let parts = [
-                        ("Planned", "badge-planned", "#a7b0aa"),
-                        ("Tendering", "badge-tender", "#d99a1e"),
-                        ("In progress", "badge-active", "#3b82c4"),
-                        ("Completed", "badge-done", "#14683f"),
-                        ("Stalled", "badge-stalled", "#d21f3c"),
-                    ];
-                    let segs = parts
-                        .iter()
-                        .map(|(label, _, color)| {
-                            let n = count(label);
-                            let width = n as f64 / total as f64 * 100.0;
-                            (n > 0).then(|| {
-                                view! {
-                                    <span
-                                        class="status-seg"
-                                        style=format!("width:{width:.1}%;background:{color}")
-                                        title=format!("{}: {}", label, n)
-                                    ></span>
-                                }
-                            })
-                        })
-                        .collect_view();
-                    let keys = parts
-                        .iter()
-                        .map(|(label, cls, _)| {
-                            let n = count(label);
-                            view! {
-                                <span class="status-key">
-                                    <i class=format!("status-dot {cls}")></i>
-                                    {format!("{} ({})", label, n)}
-                                </span>
-                            }
-                        })
-                        .collect_view();
-                    view! {
-                        <div class="status-card">
-                            <div class="status-bar" role="img" aria-label="Projects by status">
-                                {segs}
+                    let items = watched.get();
+                    if items.is_empty() {
+                        return view! {
+                            <div class="empty">
+                                "Your tracker is empty. Open the CDF dashboard or PPDA notices tab and choose Add to tracker."
                             </div>
-                            <div class="status-legend">{keys}</div>
-                        </div>
+                        }
+                            .into_any();
                     }
-                    .into_any()
-                }}
-            </div>
-
-            <div class="stats">
-                {move || {
-                    let list = filtered();
-                    let total: f64 = list.iter().map(|p| p.budget_mwk).sum();
-                    let active = list
-                        .iter()
-                        .filter(|p| p.status == "In progress" || p.status == "Tendering")
-                        .count();
-                    let done = list.iter().filter(|p| p.status == "Completed").count();
-                    let stalled = list.iter().filter(|p| p.status == "Stalled").count();
-                    view! {
-                        <div class="stat">
-                            <span class="stat-num">{list.len()}</span>
-                            <span class="stat-label">"projects shown"</span>
-                        </div>
-                        <div class="stat">
-                            <span class="stat-num">{fmt_mwk(total)}</span>
-                            <span class="stat-label">"total budget"</span>
-                        </div>
-                        <div class="stat">
-                            <span class="stat-num">{active}</span>
-                            <span class="stat-label">"tendering or in progress"</span>
-                        </div>
-                        <div class="stat">
-                            <span class="stat-num">{done}</span>
-                            <span class="stat-label">"completed"</span>
-                        </div>
-                        <div class="stat">
-                            <span class="stat-num">{stalled}</span>
-                            <span class="stat-label">"stalled"</span>
-                        </div>
-                    }
-                }}
-            </div>
-
-            <Show when=move || form.get().is_some()>
-                <div class="form-panel">
-                    <div class="panel-head">
-                        <h3>
-                            {move || match form.get().and_then(|f| f.id) {
-                                Some(id) => format!("Edit project #{id}"),
-                                None => "Add to tracker".to_string(),
-                            }}
-                        </h3>
-                        <button
-                            class="btn btn-quiet"
-                            on:click=move |_| {
-                                set_form.set(None);
-                                set_form_error.set(None);
-                            }
-                        >
-                            "Cancel"
-                        </button>
-                    </div>
-                    {move || form_error.get().map(|e| view! { <div class="error">{e}</div> })}
-                    <div class="form-grid">
-                        <label class="field wide">
-                            <span>"Project name"</span>
-                            <input
-                                type="text"
-                                placeholder="e.g. Construction of a 1x3 classroom block"
-                                prop:value=text(|s| s.name.clone())
-                                on:input=on_edit(set_form, |s, v| s.name = v)
-                            />
-                        </label>
-                        <label class="field">
-                            <span>"District or city council"</span>
-                            <select
-                                prop:value=text(|s| s.district.clone())
-                                on:change=on_edit(set_form, |s, v| s.district = v)
-                            >
-                                <option value="">"Select council"</option>
-                                {move || {
-                                    reference
-                                        .get()
-                                        .map(|r| {
-                                            r.councils
-                                                .into_iter()
-                                                .map(|c| {
-                                                    view! {
-                                                        <option value=c.name.clone()>
-                                                            {format!("{} ({})", c.name, c.region)}
-                                                        </option>
-                                                    }
-                                                })
-                                                .collect_view()
-                                        })
-                                }}
-                            </select>
-                        </label>
-                        <label class="field">
-                            <span>"Constituency"</span>
-                            <input
-                                type="text"
-                                placeholder="Name or number from MEC"
-                                prop:value=text(|s| s.constituency.clone())
-                                on:input=on_edit(set_form, |s, v| s.constituency = v)
-                            />
-                        </label>
-                        <label class="field">
-                            <span>"Ward"</span>
-                            <input
-                                type="text"
-                                placeholder="Ward name or code from MEC"
-                                prop:value=text(|s| s.ward.clone())
-                                on:input=on_edit(set_form, |s, v| s.ward = v)
-                            />
-                        </label>
-                        <label class="field">
-                            <span>"Status"</span>
-                            <select
-                                prop:value=text(|s| s.status.clone())
-                                on:change=on_edit(set_form, |s, v| s.status = v)
-                            >
-                                {STATUSES
-                                    .iter()
-                                    .map(|s| view! { <option value=*s>{*s}</option> })
-                                    .collect_view()}
-                            </select>
-                        </label>
-                        <label class="field wide">
-                            <span>"Source (required): document, page, URL, newspaper or person"</span>
-                            <input
-                                type="text"
-                                placeholder="e.g. Council CDF list 2026/27, page 3; or https://..."
-                                prop:value=text(|s| s.source.clone())
-                                on:input=on_edit(set_form, |s, v| s.source = v)
-                            />
-                        </label>
-                    </div>
-                    <details class="inline-details">
-                        <summary>"More details (optional): budget, progress, contractor, notes"</summary>
-                        <div class="form-grid">
-                            <label class="field">
-                                <span>"Sector"</span>
-                                <select
-                                    prop:value=text(|s| s.sector.clone())
-                                    on:change=on_edit(set_form, |s, v| s.sector = v)
-                                >
-                                    {SECTORS
-                                        .iter()
-                                        .map(|s| view! { <option value=*s>{*s}</option> })
-                                        .collect_view()}
-                                </select>
-                            </label>
-                            <label class="field">
-                                <span>"Budget (MWK)"</span>
-                                <input
-                                    type="number"
-                                    min="0"
-                                    step="any"
-                                    placeholder="e.g. 250000000"
-                                    prop:value=text(|s| s.budget.clone())
-                                    on:input=on_edit(set_form, |s, v| s.budget = v)
-                                />
-                            </label>
-                            <label class="field">
-                                <span>"Progress (%)"</span>
-                                <input
-                                    type="number"
-                                    min="0"
-                                    max="100"
-                                    step="1"
-                                    prop:value=text(|s| s.progress.clone())
-                                    on:input=on_edit(set_form, |s, v| s.progress = v)
-                                />
-                            </label>
-                            <label class="field">
-                                <span>"Contractor or supplier"</span>
-                                <input
-                                    type="text"
-                                    placeholder="Leave empty if not known or not awarded"
-                                    prop:value=text(|s| s.contractor.clone())
-                                    on:input=on_edit(set_form, |s, v| s.contractor = v)
-                                />
-                            </label>
-                            <label class="field">
-                                <span>"CDF line or fund"</span>
-                                <select
-                                    prop:value=text(|s| s.funding_source.clone())
-                                    on:change=on_edit(set_form, |s, v| s.funding_source = v)
-                                >
-                                    {FUNDING
-                                        .iter()
-                                        .map(|s| view! { <option value=*s>{*s}</option> })
-                                        .collect_view()}
-                                </select>
-                            </label>
-                            <label class="field wide">
-                                <span>"Notes: scope, contract, problems, next step"</span>
-                                <textarea
-                                    rows="2"
-                                    prop:value=text(|s| s.notes.clone())
-                                    on:input=on_edit(set_form, |s, v| s.notes = v)
-                                ></textarea>
-                            </label>
-                        </div>
-                    </details>
-                    <div class="form-actions">
-                        <button class="btn" disabled=move || saving.get() on:click=save>
-                            {move || if saving.get() { "Saving..." } else { "Save to tracker" }}
-                        </button>
-                    </div>
-                </div>
-            </Show>
-
-            <div class="filters">
-                <label class="field">
-                    <span>"Council"</span>
-                    <select
-                        prop:value=move || district.get()
-                        on:change=move |ev| set_district.set(event_target_value(&ev))
-                    >
-                        <option value="All">"All councils"</option>
-                        {move || {
-                            reference
-                                .get()
-                                .map(|r| {
-                                    r.councils
-                                        .into_iter()
-                                        .map(|c| {
-                                            view! {
-                                                <option value=c.name.clone()>
-                                                    {format!("{} ({})", c.name, c.region)}
-                                                </option>
-                                            }
-                                        })
-                                        .collect_view()
+                    let cards = items
+                        .into_iter()
+                        .map(|item| {
+                            let live = if item.kind == "cdf" {
+                                cdf.with(|c| {
+                                    c.as_ref().and_then(|c| {
+                                        c.projects
+                                            .iter()
+                                            .find(|p| p.id.to_string() == item.key)
+                                            .cloned()
+                                    })
                                 })
-                        }}
-                    </select>
-                </label>
-                <label class="field">
-                    <span>"Status"</span>
-                    <select
-                        prop:value=move || status.get()
-                        on:change=move |ev| set_status.set(event_target_value(&ev))
-                    >
-                        <option value="All">"All statuses"</option>
-                        {STATUSES
-                            .iter()
-                            .map(|s| view! { <option value=*s>{*s}</option> })
-                            .collect_view()}
-                    </select>
-                </label>
-                <label class="field">
-                    <span>"Sector"</span>
-                    <select
-                        prop:value=move || sector.get()
-                        on:change=move |ev| set_sector.set(event_target_value(&ev))
-                    >
-                        <option value="All">"All sectors"</option>
-                        {SECTORS
-                            .iter()
-                            .map(|s| view! { <option value=*s>{*s}</option> })
-                            .collect_view()}
-                    </select>
-                </label>
-                <label class="field grow">
-                    <span>"Search"</span>
-                    <input
-                        type="search"
-                        placeholder="Project, ward, constituency or contractor"
-                        prop:value=move || search.get()
-                        on:input=move |ev| set_search.set(event_target_value(&ev))
-                    />
-                </label>
-            </div>
-
-            {move || {
-                let list = filtered();
-                if loading.get() && projects.get().is_empty() {
-                    return view! { <p class="muted">"Loading projects..."</p> }.into_any();
-                }
-                if list.is_empty() {
-                    let msg = if projects.get().is_empty() {
-                        "Your tracker is empty. Use Add to tracker here, or on a CDF dashboard project or PPDA notice."
-                    } else {
-                        "No project matches these filters."
-                    };
-                    return view! { <div class="empty">{msg}</div> }.into_any();
-                }
-                let rows = list
-                    .iter()
-                    .map(|p| {
-                        let p = p.clone();
-                        let edit_p = p.clone();
-                        let source_cell = if p.source.starts_with("http://")
-                            || p.source.starts_with("https://")
-                        {
+                            } else {
+                                None
+                            };
+                            let key = item.key.clone();
+                            let rename_key = item.key.clone();
+                            let shown = if item.nickname.is_empty() {
+                                item.title.clone()
+                            } else {
+                                item.nickname.clone()
+                            };
+                            let official = (!item.nickname.is_empty()).then(|| item.title.clone());
+                            let details = if item.kind == "ppda" {
+                                let doc = (!item.url.is_empty()).then(|| {
+                                    view! {
+                                        <a href=item.url.clone() target="_blank" rel="noopener">
+                                            "Open PDF"
+                                        </a>
+                                    }
+                                });
+                                view! {
+                                    <p>{format!("PPDA {}", item.status.to_lowercase())}</p>
+                                    {doc}
+                                }
+                                    .into_any()
+                            } else if let Some(p) = live.clone() {
+                                let mut changes = Vec::new();
+                                if p.status_label != item.status {
+                                    changes.push(format!("Status was {}", item.status));
+                                }
+                                if p.progress != item.progress {
+                                    changes.push(format!("Progress was {}%", item.progress));
+                                }
+                                if p.spent_mwk != item.spent_mwk {
+                                    changes.push(format!("Spent was {}", fmt_mwk(item.spent_mwk)));
+                                }
+                                if p.budget_mwk != item.budget_mwk {
+                                    changes.push(format!("Budget was {}", fmt_mwk(item.budget_mwk)));
+                                }
+                                let changed = (!changes.is_empty()).then(|| {
+                                    let fresh = watch_cdf(&p);
+                                    view! {
+                                        <div class="notice">
+                                            {format!("Changed: {}.", changes.join(", "))}
+                                            <button
+                                                class="link-btn"
+                                                on:click=move |_| {
+                                                    watched.update(|l| {
+                                                        for w in l.iter_mut() {
+                                                            if w.kind == "cdf" && w.key == fresh.key {
+                                                                let nickname = w.nickname.clone();
+                                                                *w = fresh.clone();
+                                                                w.nickname = nickname;
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                            >
+                                                "Mark as seen"
+                                            </button>
+                                        </div>
+                                    }
+                                });
+                                view! {
+                                    <p>
+                                        {format!(
+                                            "{}: {}, {}% complete. Budget {}, spent {}.",
+                                            p.district,
+                                            p.status_label,
+                                            p.progress,
+                                            fmt_mwk(p.budget_mwk),
+                                            fmt_mwk(p.spent_mwk),
+                                        )}
+                                    </p>
+                                    {changed}
+                                    <a href=format!("#cdf/{}", p.id)>"View project"</a>
+                                }
+                                    .into_any()
+                            } else {
+                                let why = if cdf_loading.get() {
+                                    "Loading the latest figures..."
+                                } else if cdf.with(|c| c.is_none()) {
+                                    "The CDF dashboard could not be loaded."
+                                } else {
+                                    "No longer listed on the CDF dashboard."
+                                };
+                                view! {
+                                    <p>
+                                        {format!(
+                                            "{}: last saw {}, {}% complete.",
+                                            item.district,
+                                            item.status,
+                                            item.progress,
+                                        )}
+                                    </p>
+                                    <p class="muted small">{why}</p>
+                                }
+                                    .into_any()
+                            };
+                            let kind = item.kind.clone();
+                            let kind_remove = item.kind.clone();
                             view! {
-                                <a href=p.source.clone() target="_blank" rel="noopener">
-                                    {p.source.clone()}
-                                </a>
-                            }
-                            .into_any()
-                        } else {
-                            view! { <span>{p.source.clone()}</span> }.into_any()
-                        };
-                        view! {
-                            <tr>
-                                <td>
-                                    <strong>{p.name.clone()}</strong>
-                                    {(!p.contractor.is_empty())
-                                        .then(|| {
-                                            view! {
-                                                <div class="muted small">
-                                                    {format!("Contractor: {}", p.contractor)}
-                                                </div>
+                                <article class="source-card">
+                                    <strong>{shown}</strong>
+                                    {official.map(|t| view! { <div class="muted small">{t}</div> })}
+                                    {details}
+                                    <label class="field">
+                                        <span>"My name for it (optional)"</span>
+                                        <input
+                                            type="text"
+                                            maxlength="80"
+                                            prop:value=item.nickname.clone()
+                                            on:change=move |ev| {
+                                                let value = event_target_value(&ev).trim().to_string();
+                                                watched.update(|l| {
+                                                    for w in l.iter_mut() {
+                                                        if w.kind == kind && w.key == rename_key {
+                                                            w.nickname = value.clone();
+                                                        }
+                                                    }
+                                                });
                                             }
-                                        })}
-                                    {(!p.notes.is_empty())
-                                        .then(|| {
-                                            view! { <div class="muted small">{p.notes.clone()}</div> }
-                                        })}
-                                </td>
-                                <td>
-                                    {p.district.clone()}
-                                    <div class="muted small">
-                                        {format!("{}, {}", p.constituency, p.ward)}
-                                    </div>
-                                </td>
-                                <td>
-                                    {p.sector.clone()}
-                                    <div class="muted small">{p.funding_source.clone()}</div>
-                                </td>
-                                <td>
-                                    <span class=format!("badge {}", status_class(&p.status))>
-                                        {p.status.clone()}
-                                    </span>
-                                </td>
-                                <td class="num">{fmt_mwk(p.budget_mwk)}</td>
-                                <td>
-                                    <div
-                                        class="progress"
-                                        role="img"
-                                        aria-label=format!("{} percent complete", p.progress)
-                                    >
-                                        <span style=format!("width:{}%", p.progress)></span>
-                                    </div>
-                                    <span class="muted small">{format!("{}%", p.progress)}</span>
-                                </td>
-                                <td class="source-cell">
-                                    {source_cell}
-                                    <div class="muted small">
-                                        {format!("Updated {}", p.updated_at)}
-                                    </div>
-                                </td>
-                                <td class="actions">
-                                    <button
-                                        class="link-btn"
-                                        on:click=move |_| {
-                                            set_form.set(Some(FormState::from_project(&edit_p)));
-                                            set_form_error.set(None);
-                                            set_notice.set(None);
-                                        }
-                                    >
-                                        "Edit"
-                                    </button>
+                                        />
+                                    </label>
                                     <button
                                         class="link-btn danger"
-                                        on:click=move |_| delete(p.id)
+                                        on:click=move |_| {
+                                            watched.update(|l| {
+                                                l.retain(|w| !(w.kind == kind_remove && w.key == key))
+                                            });
+                                        }
                                     >
-                                        "Delete"
+                                        "Remove"
                                     </button>
-                                </td>
-                            </tr>
-                        }
-                    })
-                    .collect_view();
-                view! {
-                    <div class="table-wrap">
-                        <table class="projects-table">
-                            <thead>
-                                <tr>
-                                    <th>"Project"</th>
-                                    <th>"Council, constituency, ward"</th>
-                                    <th>"Sector / fund"</th>
-                                    <th>"Status"</th>
-                                    <th class="num">"Budget"</th>
-                                    <th>"Progress"</th>
-                                    <th>"Source"</th>
-                                    <th></th>
-                                </tr>
-                            </thead>
-                            <tbody>{rows}</tbody>
-                        </table>
-                    </div>
-                }
-                .into_any()
-            }}
+                                </article>
+                            }
+                        })
+                        .collect_view();
+                    view! { <div class="sources-grid">{cards}</div> }.into_any()
+                }}
             </div>
 
             <div class="cdf-live" class:hidden=move || section.get() != "cdf">
@@ -1453,7 +637,7 @@ pub fn ProjectsTracker() -> impl IntoView {
                     <div>
                         <h3>"CDF dashboard projects"</h3>
                         <p class="muted">
-                            "Published projects from the Ministry of Local Government CDF dashboard (cdf.local.gov.mw), kept for one hour. Use Add to tracker to copy a project into My tracker, add the ward, and then follow its progress. "
+                            "Published projects from the Ministry of Local Government CDF dashboard (cdf.local.gov.mw), kept for one hour. Add a project to My tracker to see when its figures change. "
                             <a href="https://cdf.local.gov.mw/projects" target="_blank" rel="noopener">
                                 "Open the CDF dashboard"
                             </a>
@@ -1705,17 +889,12 @@ pub fn ProjectsTracker() -> impl IntoView {
                             .into_any();
                     }
                     let limit = cdf_limit.get().max(20);
-                    let tracked: Vec<u64> = projects
-                        .get()
-                        .iter()
-                        .filter_map(|p| tracked_cdf_id(p))
-                        .collect();
                     let rows = list
                         .into_iter()
                         .take(limit)
                         .map(|p| {
-                            let p_track = p.clone();
-                            let is_tracked = tracked.contains(&p.id);
+                            let item = watch_cdf(&p);
+                            let is_tracked = watch::is_watched(watched, "cdf", &item.key);
                             let desc = if p.description.chars().count() > 220 {
                                 format!("{}...", p.description.chars().take(220).collect::<String>())
                             } else {
@@ -1745,7 +924,7 @@ pub fn ProjectsTracker() -> impl IntoView {
                                 view! { <span class="badge badge-done">"In tracker"</span> }.into_any()
                             } else {
                                 view! {
-                                    <button class="link-btn" on:click=move |_| track(p_track.clone())>
+                                    <button class="link-btn" on:click=move |_| watch::add(watched, item.clone())>
                                         "Add to tracker"
                                     </button>
                                 }
@@ -1852,7 +1031,7 @@ pub fn ProjectsTracker() -> impl IntoView {
                     <div>
                         <h3>"Procurement notices"</h3>
                         <p class="muted">
-                            "Tenders, award notices and intentions to award from ppda.mw. Council notices are marked. Use Add to tracker to copy a notice into My tracker, then add the ward and constituency. "
+                            "Tenders, award notices and intentions to award from ppda.mw. Council notices are marked. Add a notice to My tracker to keep it handy. "
                             <a href="https://ppda.mw/tenders" target="_blank" rel="noopener">
                                 "Open PPDA notices"
                             </a>
@@ -1967,21 +1146,12 @@ pub fn ProjectsTracker() -> impl IntoView {
                             .into_any();
                     }
                     let limit = ppda_limit.get().max(20);
-                    let tracked_sources: Vec<String> = projects
-                        .get()
-                        .iter()
-                        .map(|p| p.source.clone())
-                        .collect();
                     let rows = list
                         .into_iter()
                         .take(limit)
                         .map(|n| {
-                            let n_track = n.clone();
-                            let is_tracked = !n.reference.is_empty()
-                                && {
-                                    let marker = format!(" {} (", n.reference);
-                                    tracked_sources.iter().any(|s| s.contains(&marker))
-                                };
+                            let item = watch_notice(&n);
+                            let is_tracked = watch::is_watched(watched, "ppda", &item.key);
                             let ref_text = if n.reference.is_empty() {
                                 "-".to_string()
                             } else {
@@ -2017,7 +1187,7 @@ pub fn ProjectsTracker() -> impl IntoView {
                                 view! {
                                     <button
                                         class="link-btn"
-                                        on:click=move |_| track_notice(n_track.clone())
+                                        on:click=move |_| watch::add(watched, item.clone())
                                     >
                                         "Add to tracker"
                                     </button>

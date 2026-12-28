@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, put},
+    routing::get,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -104,12 +104,7 @@ async fn cached<T: Clone>(
 struct AppState {
     client: reqwest::Client,
     series: Mutex<HashMap<String, Cached<Series>>>,
-    projects: Mutex<Vec<Project>>,
-    data_file: PathBuf,
-    /// Needed to add, edit or delete tracker entries.
-    admin_token: Option<String>,
-    /// True when the server accepts connections from other machines.
-    public: bool,
+    data_dir: PathBuf,
     cdf: Mutex<Option<Cached<CdfSnapshot>>>,
     ppda: Mutex<Option<Cached<PpdaSnapshot>>>,
     population: Mutex<Option<Cached<HashMap<String, u64>>>>,
@@ -122,21 +117,13 @@ impl AppState {
             .user_agent("malawi-data/0.1")
             .build()
             .expect("http client");
-        let data_file = std::env::var("MALAWI_DATA_DIR")
+        let data_dir = std::env::var("MALAWI_DATA_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data")))
-            .join("projects.json");
-        let projects: Vec<Project> = std::fs::read_to_string(&data_file)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+            .unwrap_or_else(|_| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data")));
         Self {
             client,
             series: Mutex::new(HashMap::new()),
-            projects: Mutex::new(projects),
-            data_file,
-            admin_token: std::env::var("ADMIN_TOKEN").ok().filter(|t| !t.is_empty()),
-            public: !host().is_loopback(),
+            data_dir,
             cdf: Mutex::new(None),
             ppda: Mutex::new(None),
             population: Mutex::new(None),
@@ -323,7 +310,6 @@ fn error(status: StatusCode, msg: &str) -> Response {
 
 const CDF_PER_CONSTITUENCY_MWK: f64 = 5_000_000_000.0;
 const CDF_TOTAL_MWK: f64 = 1_145_000_000_000.0;
-const STATUSES: &[&str] = &["Planned", "Tendering", "In progress", "Completed", "Stalled"];
 
 /// Councils and their number of constituencies. Source: Annex 5, 2026/27 Approved
 /// Financial Statement. The CDF gives K5 billion to each of the 229 constituencies.
@@ -462,93 +448,6 @@ fn parse_population(text: &str) -> Result<HashMap<String, u64>, String> {
     Ok(out)
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Project {
-    id: u64,
-    name: String,
-    district: String,
-    ward: String,
-    constituency: String,
-    sector: String,
-    status: String,
-    budget_mwk: f64,
-    progress: u8,
-    contractor: String,
-    funding_source: String,
-    source: String,
-    notes: String,
-    updated_at: String,
-}
-
-#[derive(Deserialize)]
-struct ProjectInput {
-    name: String,
-    district: String,
-    ward: String,
-    constituency: String,
-    sector: String,
-    status: String,
-    #[serde(default)]
-    budget_mwk: f64,
-    #[serde(default)]
-    progress: u8,
-    #[serde(default)]
-    contractor: String,
-    #[serde(default)]
-    funding_source: String,
-    #[serde(default)]
-    source: String,
-    #[serde(default)]
-    notes: String,
-}
-
-fn validate_project(input: ProjectInput) -> Result<ProjectInput, String> {
-    let input = ProjectInput {
-        name: input.name.trim().to_string(),
-        district: input.district.trim().to_string(),
-        ward: input.ward.trim().to_string(),
-        constituency: input.constituency.trim().to_string(),
-        sector: input.sector.trim().to_string(),
-        status: input.status.trim().to_string(),
-        contractor: input.contractor.trim().to_string(),
-        funding_source: input.funding_source.trim().to_string(),
-        source: input.source.trim().to_string(),
-        notes: input.notes.trim().to_string(),
-        ..input
-    };
-    if input.name.is_empty() || input.name.len() > 160 {
-        return Err("Project name is required (160 characters at most).".into());
-    }
-    if !COUNCILS.iter().any(|c| c.0 == input.district) {
-        return Err("Pick a district or city council from the list.".into());
-    }
-    if input.ward.is_empty() {
-        return Err("Ward is required. Use the ward name from the MEC boundary map.".into());
-    }
-    if input.constituency.is_empty() {
-        return Err("Constituency is required.".into());
-    }
-    if input.sector.is_empty() {
-        return Err("Sector is required.".into());
-    }
-    if !STATUSES.contains(&input.status.as_str()) {
-        return Err("Status must be Planned, Tendering, In progress, Completed or Stalled.".into());
-    }
-    if !input.budget_mwk.is_finite() || input.budget_mwk < 0.0 {
-        return Err("Budget must be a number of 0 or more, in kwacha.".into());
-    }
-    if input.progress > 100 {
-        return Err("Progress must be between 0 and 100.".into());
-    }
-    if input.source.is_empty() {
-        return Err("Source is required: say where the information comes from.".into());
-    }
-    if input.notes.len() > 2000 || input.source.len() > 500 || input.contractor.len() > 160 {
-        return Err("One field is too long.".into());
-    }
-    Ok(input)
-}
-
 /// Today as YYYY-MM-DD (UTC).
 fn today_iso() -> String {
     let secs = std::time::SystemTime::now()
@@ -565,18 +464,6 @@ fn today_iso() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { yoe + era * 400 + 1 } else { yoe + era * 400 };
     format!("{y:04}-{m:02}-{d:02}")
-}
-
-async fn save_projects(state: &AppState, projects: &[Project]) -> Result<(), String> {
-    if let Some(dir) = state.data_file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("Could not create the data folder: {e}"))?;
-    }
-    let body = serde_json::to_string_pretty(projects).map_err(|e| e.to_string())?;
-    let tmp = state.data_file.with_extension("json.tmp");
-    std::fs::write(&tmp, body).map_err(|e| format!("Could not write the project file: {e}"))?;
-    std::fs::rename(&tmp, &state.data_file)
-        .map_err(|e| format!("Could not replace the project file: {e}"))?;
-    Ok(())
 }
 
 /// Reference data for the tracker: CDF rules and councils from Annex 5.
@@ -628,192 +515,12 @@ async fn reference(State(state): State<Arc<AppState>>) -> Json<Value> {
     }))
 }
 
-async fn list_projects(State(state): State<Arc<AppState>>) -> Response {
-    let projects = state.projects.lock().await.clone();
-    Json(json!({ "projects": projects })).into_response()
-}
-
 /// Address to listen on. Local only unless HOST says otherwise.
 fn host() -> std::net::IpAddr {
     std::env::var("HOST")
         .ok()
         .and_then(|h| h.parse().ok())
         .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]))
-}
-
-/// Compare without stopping at the first different byte.
-fn same_secret(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
-}
-
-/// With no token set, writes are allowed only on a local-only server.
-fn may_write(token: Option<&str>, public: bool, sent: &str) -> bool {
-    match token {
-        Some(token) => same_secret(token, sent),
-        None => !public,
-    }
-}
-
-fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
-    let sent = headers
-        .get("x-admin-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    may_write(state.admin_token.as_deref(), state.public, sent)
-}
-
-const DENIED: &str = "Wrong or missing admin key.";
-
-async fn create_project(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(input): Json<ProjectInput>,
-) -> Response {
-    if !authorized(&state, &headers) {
-        return error(StatusCode::UNAUTHORIZED, DENIED);
-    }
-    let input = match validate_project(input) {
-        Ok(i) => i,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e),
-    };
-    let mut projects = state.projects.lock().await;
-    let id = projects.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-    let project = Project {
-        id,
-        name: input.name,
-        district: input.district,
-        ward: input.ward,
-        constituency: input.constituency,
-        sector: input.sector,
-        status: input.status,
-        budget_mwk: input.budget_mwk,
-        progress: input.progress,
-        contractor: input.contractor,
-        funding_source: input.funding_source,
-        source: input.source,
-        notes: input.notes,
-        updated_at: today_iso(),
-    };
-    projects.push(project.clone());
-    if let Err(e) = save_projects(&state, &projects).await {
-        projects.pop();
-        return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
-    }
-    (StatusCode::CREATED, Json(json!(project))).into_response()
-}
-
-async fn update_project(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<u64>,
-    headers: HeaderMap,
-    Json(input): Json<ProjectInput>,
-) -> Response {
-    if !authorized(&state, &headers) {
-        return error(StatusCode::UNAUTHORIZED, DENIED);
-    }
-    let input = match validate_project(input) {
-        Ok(i) => i,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &e),
-    };
-    let mut projects = state.projects.lock().await;
-    let Some(pos) = projects.iter().position(|p| p.id == id) else {
-        return error(StatusCode::NOT_FOUND, &format!("No project with id {id}"));
-    };
-    let old = projects[pos].clone();
-    projects[pos] = Project {
-        id,
-        name: input.name,
-        district: input.district,
-        ward: input.ward,
-        constituency: input.constituency,
-        sector: input.sector,
-        status: input.status,
-        budget_mwk: input.budget_mwk,
-        progress: input.progress,
-        contractor: input.contractor,
-        funding_source: input.funding_source,
-        source: input.source,
-        notes: input.notes,
-        updated_at: today_iso(),
-    };
-    if let Err(e) = save_projects(&state, &projects).await {
-        projects[pos] = old;
-        return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
-    }
-    let updated = projects[pos].clone();
-    Json(json!(updated)).into_response()
-}
-
-async fn delete_project(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<u64>,
-    headers: HeaderMap,
-) -> Response {
-    if !authorized(&state, &headers) {
-        return error(StatusCode::UNAUTHORIZED, DENIED);
-    }
-    let mut projects = state.projects.lock().await;
-    let Some(pos) = projects.iter().position(|p| p.id == id) else {
-        return error(StatusCode::NOT_FOUND, &format!("No project with id {id}"));
-    };
-    let removed = projects.remove(pos);
-    if let Err(e) = save_projects(&state, &projects).await {
-        projects.insert(pos, removed);
-        return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
-    }
-    StatusCode::NO_CONTENT.into_response()
-}
-
-/// CSV download of all tracked projects.
-async fn export_projects_csv(State(state): State<Arc<AppState>>) -> Response {
-    let projects = state.projects.lock().await.clone();
-    let mut wtr = csv::Writer::from_writer(Vec::new());
-    if wtr
-        .write_record([
-            "district",
-            "ward",
-            "constituency",
-            "project",
-            "sector",
-            "status",
-            "budget_mwk",
-            "progress_pct",
-            "contractor",
-            "funding_source",
-            "source",
-            "notes",
-            "updated_at",
-        ])
-        .is_err()
-    {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
-    }
-    for p in &projects {
-        if wtr
-            .write_record([
-                p.district.as_str(),
-                p.ward.as_str(),
-                p.constituency.as_str(),
-                p.name.as_str(),
-                p.sector.as_str(),
-                p.status.as_str(),
-                &p.budget_mwk.to_string(),
-                &p.progress.to_string(),
-                p.contractor.as_str(),
-                p.funding_source.as_str(),
-                p.source.as_str(),
-                p.notes.as_str(),
-                p.updated_at.as_str(),
-            ])
-            .is_err()
-        {
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
-        }
-    }
-    match wtr.into_inner() {
-        Ok(bytes) => csv_response("malawi-projects.csv", bytes),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file."),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1052,7 +759,7 @@ fn record_changes(history: &mut History, projects: &[CdfProject], date: &str) {
 }
 
 fn history_file(state: &AppState) -> PathBuf {
-    state.data_file.with_file_name("cdf_history.json")
+    state.data_dir.join("cdf_history.json")
 }
 
 /// A missing file means no history yet. A damaged file is an error, so it is not overwritten.
@@ -1635,9 +1342,6 @@ async fn main() {
         .route("/api/overview", get(overview))
         .route("/api/export.csv", get(export_csv))
         .route("/api/reference", get(reference))
-        .route("/api/projects", get(list_projects).post(create_project))
-        .route("/api/projects.csv", get(export_projects_csv))
-        .route("/api/projects/{id}", put(update_project).delete(delete_project))
         .route("/api/cdf/projects", get(cdf_projects))
         .route("/api/cdf/projects/{id}", get(cdf_project))
         .route("/api/cdf/projects.csv", get(cdf_projects_csv))
@@ -1665,14 +1369,6 @@ mod tests {
         let m = super::parse_population("ADM2_EN,T_TL\nMzimba,10\nNkhatabay,\"1,200\"\n").unwrap();
         assert_eq!(m[&super::name_key("M'mbelwa (Mzimba)")], 10);
         assert_eq!(m[&super::name_key("Nkhata Bay")], 1200);
-    }
-
-    #[test]
-    fn write_access() {
-        assert!(super::may_write(None, false, ""));
-        assert!(!super::may_write(None, true, ""));
-        assert!(super::may_write(Some("k3y"), true, "k3y"));
-        assert!(!super::may_write(Some("k3y"), false, "nope"));
     }
 
     #[test]

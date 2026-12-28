@@ -32,17 +32,6 @@ struct CdfResp {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct OwnRow {
-    district: String,
-    budget_mwk: f64,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct OwnResp {
-    projects: Vec<OwnRow>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
 struct MapResp {
     features: Vec<MapFeature>,
 }
@@ -272,7 +261,7 @@ fn level_for(value: f64, min: f64, max: f64) -> u8 {
 pub fn DistrictsView() -> impl IntoView {
     let (councils, set_councils) = signal(Vec::<CouncilRow>::new());
     let (cdf, set_cdf) = signal(Vec::<CdfRow>::new());
-    let (tracked, set_tracked) = signal(Vec::<OwnRow>::new());
+    let watched = crate::watch::watchlist();
     let (shapes, set_shapes) = signal(Vec::<MapShape>::new());
     let (map_vb, set_map_vb) = signal(String::from("0 0 300 700"));
     let (loading, set_loading) = signal(true);
@@ -296,10 +285,6 @@ pub fn DistrictsView() -> impl IntoView {
             }
             Err(e) => errors.push(e),
         }
-        match fetch_json::<OwnResp>("/api/projects", "tracked projects").await {
-            Ok(o) => set_tracked.set(o.projects),
-            Err(e) => errors.push(e),
-        }
         match fetch_json::<CdfResp>("/api/cdf/projects", "CDF dashboard").await {
             Ok(p) => set_cdf.set(p.projects),
             Err(e) => errors.push(e),
@@ -312,7 +297,7 @@ pub fn DistrictsView() -> impl IntoView {
 
     let base_rows = Memo::new(move |_| {
         let cdf = cdf.get();
-        let tracked = tracked.get();
+        let tracked = watched.get();
         let mut list: Vec<DistrictRow> = councils
             .get()
             .into_iter()
@@ -325,7 +310,7 @@ pub fn DistrictsView() -> impl IntoView {
                 } else {
                     mine.iter().map(|p| p.progress as f64).sum::<f64>() / cdf_count as f64
                 };
-                let own: Vec<&OwnRow> = tracked.iter().filter(|p| p.district == c.name).collect();
+                let own: Vec<_> = tracked.iter().filter(|p| p.district == c.name).collect();
                 let tracked_count = own.len();
                 let tracked_budget: f64 = own.iter().map(|p| p.budget_mwk).sum();
                 DistrictRow {

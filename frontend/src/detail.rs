@@ -6,9 +6,11 @@ use leptos::task::spawn_local;
 use serde::Deserialize;
 
 use crate::projects::fmt_mwk;
+use crate::watch::{self, Watched};
 
 #[derive(Clone, Deserialize)]
 struct Project {
+    id: u64,
     name: String,
     description: String,
     district: String,
@@ -71,8 +73,23 @@ async fn fetch_detail(id: u64) -> Result<Detail, String> {
         .map_err(|e| format!("Bad project data from the server: {e}"))
 }
 
-fn body(d: Detail) -> impl IntoView {
+fn body(d: Detail, watched: watch::Watchlist) -> impl IntoView {
     let p = d.project;
+    let item = Watched {
+        kind: "cdf".to_string(),
+        key: p.id.to_string(),
+        title: p.name.clone(),
+        district: p.district.clone(),
+        nickname: String::new(),
+        status: p.status_label.clone(),
+        progress: p.progress,
+        budget_mwk: p.budget_mwk,
+        spent_mwk: p.spent_mwk,
+        url: String::new(),
+    };
+    let key = item.key.clone();
+    let following = move || watch::is_watched(watched, "cdf", &key);
+    let label = following.clone();
     let link = window().location().href().unwrap_or_default();
     let message = format!(
         "{}\n{} | {}, {}% complete\nBudget {}\n{}",
@@ -121,6 +138,13 @@ fn body(d: Detail) -> impl IntoView {
             <li>{format!("Dates: {} to {}", p.start_date, p.end_date)}</li>
         </ul>
         <div class="detail-actions">
+            <button
+                class="btn btn-quiet"
+                disabled=following
+                on:click=move |_| watch::add(watched, item.clone())
+            >
+                {move || if label() { "In tracker" } else { "Add to tracker" }}
+            </button>
             <a class="btn" href=share target="_blank" rel="noopener">"Share on WhatsApp"</a>
         </div>
         <label class="field">
@@ -140,6 +164,7 @@ fn body(d: Detail) -> impl IntoView {
 
 #[component]
 pub fn ProjectDetail() -> impl IntoView {
+    let watched = watch::watchlist();
     let (id, set_id) = signal(id_from_hash());
     let (detail, set_detail) = signal(None::<Result<Detail, String>>);
 
@@ -175,7 +200,7 @@ pub fn ProjectDetail() -> impl IntoView {
                     {move || match detail.get() {
                         None => view! { <p class="muted">"Loading project..."</p> }.into_any(),
                         Some(Err(e)) => view! { <div class="error">{e}</div> }.into_any(),
-                        Some(Ok(d)) => body(d).into_any(),
+                        Some(Ok(d)) => body(d, watched).into_any(),
                     }}
                 </div>
             </div>
