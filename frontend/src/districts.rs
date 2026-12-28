@@ -283,34 +283,34 @@ pub fn DistrictsView() -> impl IntoView {
     let (selected, set_selected) = signal(None::<String>);
 
     spawn_local(async move {
-        let result = async {
-            let reference: RefResp = fetch_json("/api/reference", "council list").await?;
-            let cdf: CdfResp = fetch_json("/api/cdf/projects", "CDF dashboard").await?;
-            let own: OwnResp = fetch_json("/api/projects", "tracked projects").await?;
-            let map = fetch_json::<MapResp>("/api/map/districts", "district map")
-                .await
-                .ok();
-            Ok::<_, String>((reference.councils, cdf.projects, own.projects, map))
+        let mut errors = Vec::new();
+        match fetch_json::<RefResp>("/api/reference", "council list").await {
+            Ok(r) => set_councils.set(r.councils),
+            Err(e) => errors.push(e),
         }
-        .await;
-        match result {
-            Ok((c, p, o, m)) => {
-                set_councils.set(c);
-                set_cdf.set(p);
-                set_tracked.set(o);
-                if let Some(m) = m {
-                    let (sh, vb) = build_shapes(&m);
-                    set_shapes.set(sh);
-                    set_map_vb.set(vb);
-                }
-                set_error.set(None);
+        match fetch_json::<MapResp>("/api/map/districts", "district map").await {
+            Ok(m) => {
+                let (sh, vb) = build_shapes(&m);
+                set_shapes.set(sh);
+                set_map_vb.set(vb);
             }
-            Err(e) => set_error.set(Some(e)),
+            Err(e) => errors.push(e),
+        }
+        match fetch_json::<OwnResp>("/api/projects", "tracked projects").await {
+            Ok(o) => set_tracked.set(o.projects),
+            Err(e) => errors.push(e),
+        }
+        match fetch_json::<CdfResp>("/api/cdf/projects", "CDF dashboard").await {
+            Ok(p) => set_cdf.set(p.projects),
+            Err(e) => errors.push(e),
+        }
+        if !errors.is_empty() {
+            set_error.set(Some(errors.join(" | ")));
         }
         set_loading.set(false);
     });
 
-    let base_rows = move || -> Vec<DistrictRow> {
+    let base_rows = Memo::new(move |_| {
         let cdf = cdf.get();
         let tracked = tracked.get();
         let mut list: Vec<DistrictRow> = councils
@@ -356,13 +356,13 @@ pub fn DistrictsView() -> impl IntoView {
                 .then_with(|| a.name.cmp(&b.name))
         });
         list
-    };
+    });
 
     let filtered = move || -> Vec<DistrictRow> {
         let f_region = region.get();
         let q = search.get().trim().to_lowercase();
         let only = selected.get();
-        base_rows()
+        base_rows.get()
             .into_iter()
             .filter(|r| {
                 only.as_deref().map_or(true, |s| r.name == s)
@@ -376,7 +376,7 @@ pub fn DistrictsView() -> impl IntoView {
 
     // Value shown on the map and in the tooltip: (this council, lowest, highest across the map).
     let value_of = move |council: &str| -> (f64, f64, f64) {
-        let rows = base_rows();
+        let rows = base_rows.get();
         let metric = map_metric.get();
         let get = |r: &DistrictRow| match metric.as_str() {
             "perperson" => r.per_person.unwrap_or(0.0),
@@ -426,7 +426,7 @@ pub fn DistrictsView() -> impl IntoView {
 
             <div class="stats">
                 {move || {
-                    let all = base_rows();
+                    let all = base_rows.get();
                     if all.is_empty() {
                         return ().into_any();
                     }
@@ -446,7 +446,7 @@ pub fn DistrictsView() -> impl IntoView {
                                     <span class="stat-sub">
                                         {format!(
                                             "CDF 2026/27, population {}, {} per person",
-                                            group_thousands(pop as i64),
+                                            if pop > 0 { group_thousands(pop as i64) } else { "-".to_string() },
                                             fmt_per_person(per),
                                         )}
                                     </span>
@@ -573,7 +573,7 @@ pub fn DistrictsView() -> impl IntoView {
                             }
                                 .into_any();
                         };
-                        let Some(r) = base_rows().into_iter().find(|r| r.name == sel) else {
+                        let Some(r) = base_rows.get().into_iter().find(|r| r.name == sel) else {
                             return ().into_any();
                         };
                         let pop = r
@@ -619,7 +619,7 @@ pub fn DistrictsView() -> impl IntoView {
                     </p>
                     <div class="rank-list">
                         {move || {
-                            let mut rows: Vec<DistrictRow> = base_rows()
+                            let mut rows: Vec<DistrictRow> = base_rows.get()
                                 .into_iter()
                                 .filter(|r| r.per_person.is_some())
                                 .collect();

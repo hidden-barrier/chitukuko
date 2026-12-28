@@ -175,6 +175,16 @@ struct FormState {
     notes: String,
 }
 
+/// Cut to at most `max` bytes without splitting a character.
+/// The server checks field lengths in bytes.
+fn truncate_bytes(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
 impl FormState {
     fn empty(district: String) -> Self {
         Self {
@@ -183,7 +193,7 @@ impl FormState {
             district,
             ward: String::new(),
             constituency: String::new(),
-            sector: "Education".to_string(),
+            sector: "Other".to_string(),
             status: "Planned".to_string(),
             budget: String::new(),
             progress: "0".to_string(),
@@ -222,7 +232,7 @@ impl FormState {
 
     /// Start a tracker entry from a project on the CDF dashboard.
     fn from_cdf(p: &CdfProject) -> Self {
-        let name: String = p.name.chars().take(160).collect();
+        let name = truncate_bytes(&p.name, 160);
         let mut notes = String::new();
         if !p.description.is_empty() {
             notes.push_str(&p.description.chars().take(400).collect::<String>());
@@ -240,7 +250,8 @@ impl FormState {
             id: None,
             name,
             district: p.district.clone(),
-            ward: p.location.clone(),
+            // The dashboard gives a location, not a ward. It goes in the notes.
+            ward: String::new(),
             constituency: if p.constituency.is_empty() {
                 "District-wide".to_string()
             } else {
@@ -263,7 +274,7 @@ impl FormState {
 
     /// Start a tracker entry from a PPDA procurement notice.
     fn from_notice(n: &Notice) -> Self {
-        let name: String = n.title.chars().take(160).collect();
+        let name = truncate_bytes(&n.title, 160);
         let mut notes = format!("{} - {}.", n.kind_label, n.institution);
         if !n.closing_date.is_empty() {
             notes.push_str(&format!(" Closing date: {}.", n.closing_date));
@@ -506,6 +517,7 @@ pub fn ProjectsTracker() -> impl IntoView {
     let (projects, set_projects) = signal(Vec::<Project>::new());
     let (reference, set_reference) = signal(None::<Reference>);
     let (error, set_error) = signal(None::<String>);
+    let (ref_error, set_ref_error) = signal(None::<String>);
     let (loading, set_loading) = signal(true);
     let (section, set_section) = signal(String::from("tracker"));
     let (district, set_district) = signal(String::from("All"));
@@ -548,7 +560,7 @@ pub fn ProjectsTracker() -> impl IntoView {
     spawn_local(async move {
         match fetch_reference().await {
             Ok(r) => set_reference.set(Some(r)),
-            Err(e) => set_error.set(Some(e)),
+            Err(e) => set_ref_error.set(Some(e)),
         }
     });
     spawn_local(async move {
@@ -635,7 +647,7 @@ pub fn ProjectsTracker() -> impl IntoView {
         set_form.set(Some(FormState::from_cdf(&p)));
         set_form_error.set(None);
         set_notice.set(Some(
-            "Copied into your tracker. Check the ward, then save.".to_string(),
+            "Copied into your tracker. Add the ward, then save.".to_string(),
         ));
         set_section.set(String::from("tracker"));
         request_animation_frame(move || {
@@ -703,12 +715,9 @@ pub fn ProjectsTracker() -> impl IntoView {
 
     let save = move |_| {
         let Some(f) = form.get() else { return };
-        let budget = match f
-            .budget
-            .trim()
-            .replace([',', ' '], "")
-            .parse::<f64>()
-        {
+        let budget_text = f.budget.trim().replace([',', ' '], "");
+        let budget_text = if budget_text.is_empty() { "0" } else { budget_text.as_str() };
+        let budget = match budget_text.parse::<f64>() {
             Ok(b) if b.is_finite() && b >= 0.0 => b,
             _ => {
                 set_form_error.set(Some(
@@ -788,7 +797,7 @@ pub fn ProjectsTracker() -> impl IntoView {
                     if editing.is_some() {
                         "Project updated."
                     } else {
-                        "Project added."
+                        "Added to your tracker."
                     }
                     .to_string(),
                 ));
@@ -833,12 +842,13 @@ pub fn ProjectsTracker() -> impl IntoView {
                     </p>
                 </div>
                 <div class="page-hero-tools">
-                    <button class="btn" on:click=open_new>"Add project"</button>
+                    <button class="btn" on:click=open_new>"Add to tracker"</button>
                     <a class="btn btn-quiet" href="/api/projects.csv" download>"Download CSV"</a>
                 </div>
             </div>
 
             {move || error.get().map(|e| view! { <div class="error">{e}</div> })}
+            {move || ref_error.get().map(|e| view! { <div class="error">{e}</div> })}
             {move || notice.get().map(|n| view! { <div class="notice">{n}</div> })}
 
             {move || {
@@ -871,12 +881,13 @@ pub fn ProjectsTracker() -> impl IntoView {
                                     _ => String::new(),
                                 };
                                 format!(
-                                    "{} ({}): {} constituencies, CDF 2026/27 allocation {} ({} x K5 billion).{}",
+                                    "{} ({}): {} constituencies, CDF 2026/27 allocation {} ({} x {}).{}",
                                     c.name,
                                     kind,
                                     c.constituencies,
                                     fmt_mwk(c.allocation_mwk),
                                     c.constituencies,
+                                    fmt_mwk(cdf.per_constituency_mwk),
                                     pop,
                                 )
                             });
@@ -894,7 +905,12 @@ pub fn ProjectsTracker() -> impl IntoView {
                                 </p>
                                 {council_line.map(|l| view! { <p class="muted">{l}</p> })}
                                 <details class="inline-details">
-                                    <summary>"How one constituency's K5 billion is meant to be used"</summary>
+                                    <summary>
+                                        {format!(
+                                            "How one constituency's {} is meant to be used",
+                                            fmt_mwk(cdf.per_constituency_mwk),
+                                        )}
+                                    </summary>
                                     <div class="data-table">
                                         <table>
                                             <thead>
@@ -1053,7 +1069,7 @@ pub fn ProjectsTracker() -> impl IntoView {
                         <h3>
                             {move || match form.get().and_then(|f| f.id) {
                                 Some(id) => format!("Edit project #{id}"),
-                                None => "Add a project".to_string(),
+                                None => "Add to tracker".to_string(),
                             }}
                         </h3>
                         <button
@@ -1121,67 +1137,12 @@ pub fn ProjectsTracker() -> impl IntoView {
                             />
                         </label>
                         <label class="field">
-                            <span>"Sector"</span>
-                            <select
-                                prop:value=text(|s| s.sector.clone())
-                                on:change=on_edit(set_form, |s, v| s.sector = v)
-                            >
-                                {SECTORS
-                                    .iter()
-                                    .map(|s| view! { <option value=*s>{*s}</option> })
-                                    .collect_view()}
-                            </select>
-                        </label>
-                        <label class="field">
                             <span>"Status"</span>
                             <select
                                 prop:value=text(|s| s.status.clone())
                                 on:change=on_edit(set_form, |s, v| s.status = v)
                             >
                                 {STATUSES
-                                    .iter()
-                                    .map(|s| view! { <option value=*s>{*s}</option> })
-                                    .collect_view()}
-                            </select>
-                        </label>
-                        <label class="field">
-                            <span>"Budget (MWK)"</span>
-                            <input
-                                type="number"
-                                min="0"
-                                step="any"
-                                placeholder="e.g. 250000000"
-                                prop:value=text(|s| s.budget.clone())
-                                on:input=on_edit(set_form, |s, v| s.budget = v)
-                            />
-                        </label>
-                        <label class="field">
-                            <span>"Progress (%)"</span>
-                            <input
-                                type="number"
-                                min="0"
-                                max="100"
-                                step="1"
-                                prop:value=text(|s| s.progress.clone())
-                                on:input=on_edit(set_form, |s, v| s.progress = v)
-                            />
-                        </label>
-                        <label class="field">
-                            <span>"Contractor or supplier"</span>
-                            <input
-                                type="text"
-                                placeholder="Leave empty if not known or not awarded"
-                                prop:value=text(|s| s.contractor.clone())
-                                on:input=on_edit(set_form, |s, v| s.contractor = v)
-                            />
-                        </label>
-                        <label class="field">
-                            <span>"CDF line or fund"</span>
-                            <select
-                                prop:value=text(|s| s.funding_source.clone())
-                                on:change=on_edit(set_form, |s, v| s.funding_source = v)
-                            >
-                                {FUNDING
                                     .iter()
                                     .map(|s| view! { <option value=*s>{*s}</option> })
                                     .collect_view()}
@@ -1196,18 +1157,78 @@ pub fn ProjectsTracker() -> impl IntoView {
                                 on:input=on_edit(set_form, |s, v| s.source = v)
                             />
                         </label>
-                        <label class="field wide">
-                            <span>"Notes: scope, contract, problems, next step"</span>
-                            <textarea
-                                rows="2"
-                                prop:value=text(|s| s.notes.clone())
-                                on:input=on_edit(set_form, |s, v| s.notes = v)
-                            ></textarea>
-                        </label>
                     </div>
+                    <details class="inline-details">
+                        <summary>"More details (optional): budget, progress, contractor, notes"</summary>
+                        <div class="form-grid">
+                            <label class="field">
+                                <span>"Sector"</span>
+                                <select
+                                    prop:value=text(|s| s.sector.clone())
+                                    on:change=on_edit(set_form, |s, v| s.sector = v)
+                                >
+                                    {SECTORS
+                                        .iter()
+                                        .map(|s| view! { <option value=*s>{*s}</option> })
+                                        .collect_view()}
+                                </select>
+                            </label>
+                            <label class="field">
+                                <span>"Budget (MWK)"</span>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    step="any"
+                                    placeholder="e.g. 250000000"
+                                    prop:value=text(|s| s.budget.clone())
+                                    on:input=on_edit(set_form, |s, v| s.budget = v)
+                                />
+                            </label>
+                            <label class="field">
+                                <span>"Progress (%)"</span>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="1"
+                                    prop:value=text(|s| s.progress.clone())
+                                    on:input=on_edit(set_form, |s, v| s.progress = v)
+                                />
+                            </label>
+                            <label class="field">
+                                <span>"Contractor or supplier"</span>
+                                <input
+                                    type="text"
+                                    placeholder="Leave empty if not known or not awarded"
+                                    prop:value=text(|s| s.contractor.clone())
+                                    on:input=on_edit(set_form, |s, v| s.contractor = v)
+                                />
+                            </label>
+                            <label class="field">
+                                <span>"CDF line or fund"</span>
+                                <select
+                                    prop:value=text(|s| s.funding_source.clone())
+                                    on:change=on_edit(set_form, |s, v| s.funding_source = v)
+                                >
+                                    {FUNDING
+                                        .iter()
+                                        .map(|s| view! { <option value=*s>{*s}</option> })
+                                        .collect_view()}
+                                </select>
+                            </label>
+                            <label class="field wide">
+                                <span>"Notes: scope, contract, problems, next step"</span>
+                                <textarea
+                                    rows="2"
+                                    prop:value=text(|s| s.notes.clone())
+                                    on:input=on_edit(set_form, |s, v| s.notes = v)
+                                ></textarea>
+                            </label>
+                        </div>
+                    </details>
                     <div class="form-actions">
                         <button class="btn" disabled=move || saving.get() on:click=save>
-                            {move || if saving.get() { "Saving..." } else { "Save project" }}
+                            {move || if saving.get() { "Saving..." } else { "Save to tracker" }}
                         </button>
                     </div>
                 </div>
@@ -1283,7 +1304,7 @@ pub fn ProjectsTracker() -> impl IntoView {
                 }
                 if list.is_empty() {
                     let msg = if projects.get().is_empty() {
-                        "No projects yet. Add a project, or open the CDF dashboard or PPDA notices and use Track to copy one here."
+                        "Your tracker is empty. Use Add to tracker here, or on a CDF dashboard project or PPDA notice."
                     } else {
                         "No project matches these filters."
                     };
@@ -1405,7 +1426,7 @@ pub fn ProjectsTracker() -> impl IntoView {
                     <div>
                         <h3>"CDF dashboard projects"</h3>
                         <p class="muted">
-                            "Published projects from the Ministry of Local Government CDF dashboard (cdf.local.gov.mw), kept for one hour. Use Track to copy a project into My tracker, check the ward, and then follow its progress. "
+                            "Published projects from the Ministry of Local Government CDF dashboard (cdf.local.gov.mw), kept for one hour. Use Add to tracker to copy a project into My tracker, add the ward, and then follow its progress. "
                             <a href="https://cdf.local.gov.mw/projects" target="_blank" rel="noopener">
                                 "Open the CDF dashboard"
                             </a>
@@ -1507,7 +1528,7 @@ pub fn ProjectsTracker() -> impl IntoView {
                             <div class="bars-head">
                                 <h4>"Projects by sector"</h4>
                                 <span class="muted small">
-                                    "Click a bar to filter the table. Renew a filter with a second click."
+                                    "Click a bar to filter the table. Click it again to clear the filter."
                                 </span>
                             </div>
                             <div class="bars-list">
@@ -1682,11 +1703,11 @@ pub fn ProjectsTracker() -> impl IntoView {
                                 )
                             };
                             let action = if is_tracked {
-                                view! { <span class="badge badge-done">"Tracked"</span> }.into_any()
+                                view! { <span class="badge badge-done">"In tracker"</span> }.into_any()
                             } else {
                                 view! {
                                     <button class="link-btn" on:click=move |_| track(p_track.clone())>
-                                        "Track"
+                                        "Add to tracker"
                                     </button>
                                 }
                                     .into_any()
@@ -1780,7 +1801,7 @@ pub fn ProjectsTracker() -> impl IntoView {
                     <div>
                         <h3>"Procurement notices"</h3>
                         <p class="muted">
-                            "Tenders, award notices and intentions to award from ppda.mw. Council notices are marked. Use Track to copy a notice into My tracker, then add the ward and constituency. "
+                            "Tenders, award notices and intentions to award from ppda.mw. Council notices are marked. Use Add to tracker to copy a notice into My tracker, then add the ward and constituency. "
                             <a href="https://ppda.mw/tenders" target="_blank" rel="noopener">
                                 "Open PPDA notices"
                             </a>
@@ -1906,7 +1927,10 @@ pub fn ProjectsTracker() -> impl IntoView {
                         .map(|n| {
                             let n_track = n.clone();
                             let is_tracked = !n.reference.is_empty()
-                                && tracked_sources.iter().any(|s| s.contains(&n.reference));
+                                && {
+                                    let marker = format!(" {} (", n.reference);
+                                    tracked_sources.iter().any(|s| s.contains(&marker))
+                                };
                             let ref_text = if n.reference.is_empty() {
                                 "-".to_string()
                             } else {
@@ -1937,14 +1961,14 @@ pub fn ProjectsTracker() -> impl IntoView {
                                 },
                             );
                             let action = if is_tracked {
-                                view! { <span class="badge badge-done">"Tracked"</span> }.into_any()
+                                view! { <span class="badge badge-done">"In tracker"</span> }.into_any()
                             } else {
                                 view! {
                                     <button
                                         class="link-btn"
                                         on:click=move |_| track_notice(n_track.clone())
                                     >
-                                        "Track"
+                                        "Add to tracker"
                                     </button>
                                 }
                                     .into_any()

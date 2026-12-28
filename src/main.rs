@@ -70,6 +70,37 @@ struct Cached<T> {
     value: T,
 }
 
+/// Serve from cache; refresh after TTL; keep old data if the refresh fails.
+/// The lock is held during the fetch, so only one refresh runs at a time.
+async fn cached<T: Clone>(
+    slot: &Mutex<Option<Cached<T>>>,
+    what: &str,
+    fetch: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    let mut slot = slot.lock().await;
+    if let Some(hit) = slot.as_ref()
+        && hit.at.elapsed() < TTL
+    {
+        return Ok(hit.value.clone());
+    }
+    match fetch.await {
+        Ok(value) => {
+            *slot = Some(Cached { at: Instant::now(), value: value.clone() });
+            Ok(value)
+        }
+        Err(e) => {
+            let Some(hit) = slot.as_mut() else {
+                return Err(e);
+            };
+            eprintln!("{what} refresh failed, serving old data: {e}");
+            // Try again in 5 minutes.
+            let retry = Duration::from_secs(300);
+            hit.at = Instant::now().checked_sub(TTL - retry).unwrap_or(hit.at);
+            Ok(hit.value.clone())
+        }
+    }
+}
+
 struct AppState {
     client: reqwest::Client,
     series: Mutex<HashMap<String, Cached<Series>>>,
@@ -77,6 +108,7 @@ struct AppState {
     data_file: PathBuf,
     cdf: Mutex<Option<Cached<CdfSnapshot>>>,
     ppda: Mutex<Option<Cached<PpdaSnapshot>>>,
+    population: Mutex<Option<Cached<HashMap<String, u64>>>>,
 }
 
 impl AppState {
@@ -101,6 +133,7 @@ impl AppState {
             data_file,
             cdf: Mutex::new(None),
             ppda: Mutex::new(None),
+            population: Mutex::new(None),
         }
     }
 }
@@ -344,49 +377,83 @@ const CDF_LINES: &[(&str, f64)] = &[
     ("Sports and creative arts", 0.05e9),
 ];
 
-/// Population of the 32 districts and cities, 2023 projection. HDX Common
-/// Operational Dataset (COD-PS), based on the NSO 2018 census. Municipal and
-/// town councils have no separate figure; they sit inside their district.
-const POPULATION_2023: &[(&str, u64)] = &[
-    ("Dedza", 928_094),
-    ("Dowa", 879_386),
-    ("Kasungu", 950_234),
-    ("Lilongwe City", 1_162_544),
-    ("Lilongwe", 1_830_619),
-    ("Mchinji", 672_578),
-    ("Nkhotakota", 437_163),
-    ("Ntcheu", 755_748),
-    ("Ntchisi", 366_491),
-    ("Salima", 551_022),
-    ("Chitipa", 256_197),
-    ("Karonga", 405_552),
-    ("Likoma", 15_995),
-    ("M'mbelwa (Mzimba)", 1_017_701),
-    ("Mzuzu City", 273_018),
-    ("Nkhata Bay", 309_673),
-    ("Rumphi", 254_134),
-    ("Balaka", 504_349),
-    ("Blantyre City", 871_776),
-    ("Blantyre", 509_289),
-    ("Chikwawa", 628_282),
-    ("Chiradzulu", 389_928),
-    ("Machinga", 874_337),
-    ("Mangochi", 1_346_740),
-    ("Mulanje", 765_623),
-    ("Mwanza", 152_433),
-    ("Neno", 153_132),
-    ("Nsanje", 326_874),
-    ("Phalombe", 490_345),
-    ("Thyolo", 782_442),
-    ("Zomba City", 116_797),
-    ("Zomba", 831_015),
-];
+// District population, loaded from HDX (COD-PS).
+const HDX_PACKAGE: &str = "https://data.humdata.org/api/3/action/package_show?id=cod-ps-mwi";
 
-fn population_2023(council: &str) -> Option<u64> {
-    POPULATION_2023
+/// Lowercase letters and digits only, so "Nkhatabay" matches "Nkhata Bay".
+fn name_key(name: &str) -> String {
+    let key: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    match key.as_str() {
+        "mzimba" | "mmbelwa" => "mmbelwamzimba".to_string(),
+        _ => key,
+    }
+}
+
+async fn get_ok(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+    client
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("Request to {url} failed: {e}"))
+}
+
+async fn fetch_population(client: &reqwest::Client) -> Result<HashMap<String, u64>, String> {
+    // Ask HDX where the current district (admin 2) CSV is.
+    let package: Value = get_ok(client, HDX_PACKAGE)
+        .await?
+        .json()
+        .await
+        .map_err(|e| format!("HDX returned bad JSON: {e}"))?;
+    let url = package
+        .pointer("/result/resources")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["url"].as_str())
+        .find(|u| u.to_lowercase().contains("adm2") && u.to_lowercase().ends_with(".csv"))
+        .ok_or("HDX lists no district population CSV")?;
+    let text = get_ok(client, url)
+        .await?
+        .text()
+        .await
+        .map_err(|e| format!("HDX CSV could not be read: {e}"))?;
+    parse_population(&text)
+}
+
+fn parse_population(text: &str) -> Result<HashMap<String, u64>, String> {
+    let mut reader = csv::Reader::from_reader(text.trim_start_matches('\u{feff}').as_bytes());
+    let headers: Vec<String> = reader
+        .headers()
+        .map_err(|e| e.to_string())?
         .iter()
-        .find(|(name, _)| *name == council)
-        .map(|(_, pop)| *pop)
+        .map(|h| h.trim().to_lowercase())
+        .collect();
+    let find = |names: &[&str]| names.iter().find_map(|n| headers.iter().position(|h| h == n));
+    let (Some(name), Some(total)) = (
+        // The HDX file labels its district names "adm2_fr".
+        find(&["adm2_fr", "adm2_en", "adm2_name", "admin2name_en"]),
+        find(&["t_tl", "total"]),
+    ) else {
+        return Err(format!("Unexpected HDX columns: {headers:?}"));
+    };
+
+    let mut out = HashMap::new();
+    for row in reader.records() {
+        let row = row.map_err(|e| e.to_string())?;
+        let digits = row.get(total).unwrap_or_default().replace(',', "");
+        if let Ok(pop) = digits.trim().parse::<u64>() {
+            out.insert(name_key(row.get(name).unwrap_or_default()), pop);
+        }
+    }
+    if out.is_empty() {
+        return Err("HDX CSV had no population rows".into());
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -507,11 +574,17 @@ async fn save_projects(state: &AppState, projects: &[Project]) -> Result<(), Str
 }
 
 /// Reference data for the tracker: CDF rules and councils from Annex 5.
-async fn reference() -> Json<Value> {
+async fn reference(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let populations = cached(&state.population, "Population", fetch_population(&state.client))
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("{e}");
+            HashMap::new()
+        });
     let councils: Vec<Value> = COUNCILS
         .iter()
         .map(|(name, region, kind, n)| {
-            let population = population_2023(name);
+            let population = populations.get(&name_key(name)).copied();
             let allocation = CDF_PER_CONSTITUENCY_MWK * *n as f64;
             json!({
                 "name": name,
@@ -858,14 +931,12 @@ async fn fetch_cdf_page(
         .map_err(|e| format!("CDF dashboard returned bad JSON: {e}"))
 }
 
-/// Fetch every project from the public CDF dashboard, cached for one hour.
 async fn load_cdf(state: &AppState) -> Result<CdfSnapshot, String> {
-    if let Some(hit) = state.cdf.lock().await.as_ref() {
-        if hit.at.elapsed() < TTL {
-            return Ok(hit.value.clone());
-        }
-    }
+    cached(&state.cdf, "CDF", fetch_cdf(state)).await
+}
 
+/// Fetch every project from the public CDF dashboard.
+async fn fetch_cdf(state: &AppState) -> Result<CdfSnapshot, String> {
     // Page 1 of each region, in parallel. It gives the number of pages.
     let mut set = tokio::task::JoinSet::new();
     for region in CDF_REGIONS {
@@ -939,7 +1010,6 @@ async fn load_cdf(state: &AppState) -> Result<CdfSnapshot, String> {
         source: "CDF dashboard, Ministry of Local Government and Rural Development".to_string(),
         source_url: format!("{CDF_SITE}/projects"),
     };
-    *state.cdf.lock().await = Some(Cached { at: Instant::now(), value: snapshot.clone() });
     Ok(snapshot)
 }
 
@@ -1253,13 +1323,12 @@ async fn fetch_ppda_table(
     Ok(notices)
 }
 
-/// Fetch the PPDA notice tables, cached for one hour.
 async fn load_ppda(state: &AppState) -> Result<PpdaSnapshot, String> {
-    if let Some(hit) = state.ppda.lock().await.as_ref() {
-        if hit.at.elapsed() < TTL {
-            return Ok(hit.value.clone());
-        }
-    }
+    cached(&state.ppda, "PPDA", fetch_ppda(state)).await
+}
+
+/// Fetch the PPDA notice tables.
+async fn fetch_ppda(state: &AppState) -> Result<PpdaSnapshot, String> {
     let mut set = tokio::task::JoinSet::new();
     for (path, kind) in [
         ("tenders", "tender"),
@@ -1284,7 +1353,6 @@ async fn load_ppda(state: &AppState) -> Result<PpdaSnapshot, String> {
         source: "Public Procurement and Disposal of Assets Authority (PPDA)".to_string(),
         source_url: format!("{PPDA_SITE}/tenders"),
     };
-    *state.ppda.lock().await = Some(Cached { at: Instant::now(), value: snapshot.clone() });
     Ok(snapshot)
 }
 
@@ -1321,7 +1389,7 @@ const SOURCES: &[SourceInfo] = &[
     SourceInfo { category: "Local government", name: "NLGFC", url: "https://www.nlgfc.gov.mw/nlgfc-website/", description: "National Local Government Finance Committee: CDF transfers and disbursements, financial reports, audit reports and project documents.", status: "link", status_label: "Reference link" },
     // Statistics, maps and elections
     SourceInfo { category: "Statistics, maps and elections", name: "National Statistical Office", url: "https://nsomalawi.mw/", description: "2018 census reports by district and Traditional Authority, household surveys and statistical releases. Ask NSO for ward-level tables.", status: "link", status_label: "Reference link" },
-    SourceInfo { category: "Statistics, maps and elections", name: "HDX population data", url: "https://data.humdata.org/dataset/cod-ps-mwi", description: "2023 district and city population projections from the HDX Common Operational Dataset, based on the NSO 2018 census. The Districts tab uses these figures with CDF allocations.", status: "included", status_label: "Figures included" },
+    SourceInfo { category: "Statistics, maps and elections", name: "HDX population data", url: "https://data.humdata.org/dataset/cod-ps-mwi", description: "2023 district and city population projections from the HDX Common Operational Dataset, based on the NSO 2018 census. The Districts tab uses these figures with CDF allocations.", status: "live", status_label: "Live in this app" },
     SourceInfo { category: "Statistics, maps and elections", name: "MASDAP", url: "https://www.masdap.mw/", description: "Malawi Spatial Data Platform: maps and spatial data such as boundaries, facilities, roads and hazards.", status: "link", status_label: "Reference link" },
     SourceInfo { category: "Statistics, maps and elections", name: "Malawi Electoral Commission", url: "https://mec.org.mw/", description: "Ward and constituency boundaries, councillors, MPs and election results. The app uses the 2025 boundary counts: 229 constituencies and 509 wards.", status: "included", status_label: "Figures included" },
     // Sectors and general
@@ -1391,4 +1459,22 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind port");
     println!("Malawi development data app: http://127.0.0.1:{port}");
     axum::serve(listener, app).await.expect("server");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_population() {
+        let m = super::parse_population("ADM2_EN,T_TL\nMzimba,10\nNkhatabay,\"1,200\"\n").unwrap();
+        assert_eq!(m[&super::name_key("M'mbelwa (Mzimba)")], 10);
+        assert_eq!(m[&super::name_key("Nkhata Bay")], 1200);
+    }
+
+    #[test]
+    fn parses_hdx_headers() {
+        let csv = "year,iso3,adm0_fr,adm0_pcode,adm1_fr,adm1_pcode,adm2_fr,adm2_pcode,f_tl,m_tl,t_tl\n\
+                   2023,MWI,Malawi,MW,Central,MW2,Dedza,MW201,2,1,3\n";
+        let m = super::parse_population(csv).unwrap();
+        assert_eq!(m[&super::name_key("Dedza")], 3);
+    }
 }

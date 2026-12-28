@@ -39,7 +39,7 @@ a { color: var(--green); text-decoration: none; }
 a:hover { color: var(--green-dark); text-decoration: underline; }
 
 .wrap { max-width: 1160px; margin: 0 auto; padding: 0 22px; }
-.hidden { display: none; }
+.hidden { display: none !important; }
 
 h1, h2, h3, h4 { margin: 0; letter-spacing: -0.015em; color: var(--ink); }
 h2 { font-size: 1.55rem; font-weight: 750; line-height: 1.2; }
@@ -921,4 +921,51 @@ tbody tr:last-child td { border-bottom: none; }
   .map-info-grid { grid-template-columns: repeat(2, 1fr); }
   .bars-list .bar-row { grid-template-columns: 120px 1fr 32px; }
   .rank-list .bar-row { grid-template-columns: 92px 1fr 46px; }
+}
+
+/* Long tables scroll in their own box, so headings stay in view */
+.table-wrap { max-height: 70vh; overflow: auto; overscroll-behavior-x: contain; }
+.table-wrap th { z-index: 2; }
+.table-wrap td:first-child, .table-wrap th:first-child {
+  position: sticky;
+  left: 0;
+  box-shadow: 1px 0 0 var(--line);
+}
+.table-wrap td:first-child { z-index: 1; background: var(--card); min-width: 220px; }
+.table-wrap th:first-child { z-index: 3; }
+.table-wrap tbody tr:nth-child(even) td { background: #fcfbf7; }
+.table-wrap tbody tr:hover td { background: #f1f8f3; }
+
+/* Readability and keyboard use */
+a:focus-visible, button:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+.page-hero a:focus-visible, .hero a:focus-visible, .page-hero button:focus-visible {
+  outline-color: var(--amber-bright);
+}
+.stat-num, .hero-num, .card .value { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.hero-figures { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+
+@media (min-width: 821px) {
+  .site-header { position: sticky; top: 0; z-index: 20; }
+}
+
+@media (max-width: 640px) {
+  /* One swipeable row of tabs instead of several wrapped lines */
+  .tabs, .subtabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    max-width: 100%;
+  }
+  .tab, .subtab { flex: none; white-space: nowrap; }
+
+  /* Bigger touch targets; 16px inputs stop iOS zooming on focus */
+  .tab, .subtab, .chip, .btn { min-height: 40px; }
+  .link-btn { min-height: 36px; padding: 6px 10px; }
+  .field input, .field select, .field textarea { font-size: 16px; min-height: 44px; }
+
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .table-wrap td:first-child { min-width: 160px; max-width: 190px; }
 }

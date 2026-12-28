@@ -30,6 +30,35 @@ struct Overview {
     indicators: Vec<Indicator>,
 }
 
+#[derive(Deserialize)]
+struct Council {
+    population: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Reference {
+    councils: Vec<Council>,
+}
+
+/// The 28 districts and 4 cities. Municipal and town councils sit inside them.
+const COUNCILS_WITH_POPULATION: usize = 32;
+
+/// National total from the live district figures. Returns None unless all
+/// are present, so a partial sum is never shown as the national figure.
+async fn fetch_population() -> Option<u64> {
+    let resp = Request::get("/api/reference").send().await.ok()?;
+    if !resp.ok() {
+        return None;
+    }
+    let reference = resp.json::<Reference>().await.ok()?;
+    let found: Vec<u64> = reference
+        .councils
+        .iter()
+        .filter_map(|c| c.population)
+        .collect();
+    (found.len() == COUNCILS_WITH_POPULATION).then(|| found.iter().sum())
+}
+
 #[derive(Clone)]
 enum LoadState {
     Loading,
@@ -252,6 +281,11 @@ fn App() -> impl IntoView {
     let (data, set_data) = signal(LoadState::Loading);
     let (theme, set_theme) = signal(String::from("All"));
     let (tab, set_tab) = signal(String::from("national"));
+    let (population, set_population) = signal(None::<u64>);
+
+    spawn_local(async move {
+        set_population.set(fetch_population().await);
+    });
 
     spawn_local(async move {
         let result = async {
@@ -354,11 +388,13 @@ fn App() -> impl IntoView {
                                     }
                                 }
                             }
-                            figures.push((
-                                "Population",
-                                "19.81 million".to_string(),
-                                "2023 projection".to_string(),
-                            ));
+                            if let Some(total) = population.get() {
+                                figures.push((
+                                    "Population",
+                                    format!("{:.2} million", total as f64 / 1e6),
+                                    "2023 projection, HDX".to_string(),
+                                ));
+                            }
                             view! {
                                 <div class="hero-figures">
                                     {figures

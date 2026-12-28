@@ -19,17 +19,58 @@ struct SourcesResp {
     note: String,
 }
 
-const CATEGORIES: &[&str] = &[
-    "Projects and money",
-    "Local government",
-    "Statistics, maps and elections",
-    "Sectors and general",
-];
+#[derive(Clone, Debug, Deserialize)]
+struct CdfFigures {
+    per_constituency_mwk: f64,
+    total_mwk: f64,
+    constituencies: u32,
+    wards: u32,
+}
+
+#[derive(Deserialize)]
+struct Reference {
+    cdf: CdfFigures,
+}
+
+/// Categories in the order the server first lists them.
+fn categories(list: &[Source]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in list {
+        if !out.contains(&s.category) {
+            out.push(s.category.clone());
+        }
+    }
+    out
+}
+
+fn fmt_billions(v: f64) -> String {
+    let (n, unit) = if v >= 1e12 {
+        (v / 1e12, "trillion")
+    } else {
+        (v / 1e9, "billion")
+    };
+    let n = format!("{n:.3}");
+    let n = n.trim_end_matches('0').trim_end_matches('.');
+    format!("K{n} {unit}")
+}
+
+async fn fetch_figures() -> Option<CdfFigures> {
+    let resp = Request::get("/api/reference").send().await.ok()?;
+    if !resp.ok() {
+        return None;
+    }
+    resp.json::<Reference>().await.ok().map(|r| r.cdf)
+}
 
 #[component]
 pub fn SourcesView() -> impl IntoView {
     let (data, set_data) = signal(None::<SourcesResp>);
     let (error, set_error) = signal(None::<String>);
+    let (figures, set_figures) = signal(None::<CdfFigures>);
+
+    spawn_local(async move {
+        set_figures.set(fetch_figures().await);
+    });
 
     spawn_local(async move {
         let result = async {
@@ -71,17 +112,17 @@ pub fn SourcesView() -> impl IntoView {
                         let list = d.sources;
                         view! {
                             <p class="muted small">{note}</p>
-                            {CATEGORIES
-                                .iter()
+                            {categories(&list)
+                                .into_iter()
                                 .map(|cat| {
                                     let items: Vec<Source> = list
                                         .iter()
-                                        .filter(|s| s.category == *cat)
+                                        .filter(|s| s.category == cat)
                                         .cloned()
                                         .collect();
                                     view! {
                                         <div class="source-group">
-                                            <h3>{*cat}</h3>
+                                            <h3>{cat}</h3>
                                             <div class="sources-grid">
                                                 {items
                                                     .into_iter()
@@ -131,7 +172,19 @@ pub fn SourcesView() -> impl IntoView {
                         <ul>
                             <li>
                                 <strong>"Allocations by council: "</strong>
-                                "Annex 5 of the 2026/27 Approved Financial Statement (K5 billion per constituency, K1.145 trillion for 229 constituencies). "
+                                "Annex 5 of the 2026/27 Approved Financial Statement. "
+                                {move || {
+                                    figures
+                                        .get()
+                                        .map(|f| {
+                                            format!(
+                                                "It gives {} per constituency, {} for {} constituencies. ",
+                                                fmt_billions(f.per_constituency_mwk),
+                                                fmt_billions(f.total_mwk),
+                                                f.constituencies,
+                                            )
+                                        })
+                                }}
                                 <a
                                     href="https://finance.gov.mw/documents/uploads/2026-06/Doc%203_%202026-27%20Approved%20Financial%20Statement.pdf"
                                     target="_blank"
@@ -181,7 +234,18 @@ pub fn SourcesView() -> impl IntoView {
                                 <a href="https://mec.org.mw/" target="_blank" rel="noopener">
                                     "mec.org.mw"
                                 </a>
-                                "). Malawi has 509 wards and 229 constituencies under the 2025 boundaries."
+                                "). "
+                                {move || {
+                                    figures
+                                        .get()
+                                        .map(|f| {
+                                            format!(
+                                                "Malawi has {} wards and {} constituencies under the 2025 boundaries.",
+                                                f.wards,
+                                                f.constituencies,
+                                            )
+                                        })
+                                }}
                             </li>
                         </ul>
                     </div>
