@@ -65,3 +65,9 @@ The tracker's add, edit and delete routes have **no authentication**. Do not exp
 ## Photo credits
 
 Craig Manners, Abrahan Echeverria, Omar Hakeem (Unsplash) and Sinal Multimedia (Pexels).
+
+## Licence
+
+The code is free software under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE).
+
+This does not cover the photos, which keep their own licences, or the data, which belongs to its sources.
