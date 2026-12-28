@@ -29,27 +29,27 @@ struct Indicator {
 const CATALOG: &[Indicator] = &[
     // GDP
     Indicator { theme: "GDP", code: "NY.GDP.MKTP.CD", label: "GDP, current US$", unit: "US$" },
-Indicator { theme: "GDP", code: "NY.GDP.PCAP.CD", label: "GDP per person, current US$", unit: "US$" },
-Indicator { theme: "GDP", code: "NY.GDP.MKTP.KD.ZG", label: "GDP growth, annual %", unit: "%" },
-// Poverty
-Indicator { theme: "Poverty", code: "SI.POV.DDAY", label: "Poverty headcount, $3.00 a day (2021 PPP)", unit: "%" },
-Indicator { theme: "Poverty", code: "SI.POV.NAHC", label: "Poverty headcount, national poverty line", unit: "%" },
-Indicator { theme: "Poverty", code: "SI.POV.GINI", label: "Gini index", unit: "index" },
-// Health
-Indicator { theme: "Health", code: "SP.DYN.LE00.IN", label: "Life expectancy at birth", unit: "years" },
-Indicator { theme: "Health", code: "SH.DYN.MORT", label: "Under-5 mortality", unit: "per 1,000 live births" },
-Indicator { theme: "Health", code: "SH.MED.PHYS.ZS", label: "Physicians", unit: "per 1,000 people" },
-Indicator { theme: "Health", code: "SH.STA.STNT.ZS", label: "Stunting, children under 5", unit: "%" },
-// Education
-Indicator { theme: "Education", code: "SE.ADT.LITR.ZS", label: "Adult literacy rate", unit: "%" },
-Indicator { theme: "Education", code: "SE.XPD.TOTL.GD.ZS", label: "Government spending on education", unit: "% of GDP" },
-Indicator { theme: "Education", code: "SE.PRM.CUAT.ZS", label: "Adults who completed primary school", unit: "%" },
-Indicator { theme: "Education", code: "SE.SEC.ENRR", label: "Secondary school enrolment", unit: "% gross" },
-// Infrastructure
-Indicator { theme: "Infrastructure", code: "EG.ELC.ACCS.ZS", label: "Access to electricity", unit: "%" },
-Indicator { theme: "Infrastructure", code: "IT.NET.USER.ZS", label: "Internet users", unit: "%" },
-Indicator { theme: "Infrastructure", code: "SH.H2O.SMDW.ZS", label: "Safely managed drinking water", unit: "%" },
-Indicator { theme: "Infrastructure", code: "IT.CEL.SETS.P2", label: "Mobile subscriptions", unit: "per 100 people" },
+    Indicator { theme: "GDP", code: "NY.GDP.PCAP.CD", label: "GDP per person, current US$", unit: "US$" },
+    Indicator { theme: "GDP", code: "NY.GDP.MKTP.KD.ZG", label: "GDP growth, annual %", unit: "%" },
+    // Poverty
+    Indicator { theme: "Poverty", code: "SI.POV.DDAY", label: "Poverty headcount, $3.00 a day (2021 PPP)", unit: "%" },
+    Indicator { theme: "Poverty", code: "SI.POV.NAHC", label: "Poverty headcount, national poverty line", unit: "%" },
+    Indicator { theme: "Poverty", code: "SI.POV.GINI", label: "Gini index", unit: "index" },
+    // Health
+    Indicator { theme: "Health", code: "SP.DYN.LE00.IN", label: "Life expectancy at birth", unit: "years" },
+    Indicator { theme: "Health", code: "SH.DYN.MORT", label: "Under-5 mortality", unit: "per 1,000 live births" },
+    Indicator { theme: "Health", code: "SH.MED.PHYS.ZS", label: "Physicians", unit: "per 1,000 people" },
+    Indicator { theme: "Health", code: "SH.STA.STNT.ZS", label: "Stunting, children under 5", unit: "%" },
+    // Education
+    Indicator { theme: "Education", code: "SE.ADT.LITR.ZS", label: "Adult literacy rate", unit: "%" },
+    Indicator { theme: "Education", code: "SE.XPD.TOTL.GD.ZS", label: "Government spending on education", unit: "% of GDP" },
+    Indicator { theme: "Education", code: "SE.PRM.CUAT.ZS", label: "Adults who completed primary school", unit: "%" },
+    Indicator { theme: "Education", code: "SE.SEC.ENRR", label: "Secondary school enrolment", unit: "% gross" },
+    // Infrastructure
+    Indicator { theme: "Infrastructure", code: "EG.ELC.ACCS.ZS", label: "Access to electricity", unit: "%" },
+    Indicator { theme: "Infrastructure", code: "IT.NET.USER.ZS", label: "Internet users", unit: "%" },
+    Indicator { theme: "Infrastructure", code: "SH.H2O.SMDW.ZS", label: "Safely managed drinking water", unit: "%" },
+    Indicator { theme: "Infrastructure", code: "IT.CEL.SETS.P2", label: "Mobile subscriptions", unit: "per 100 people" },
 ];
 
 #[derive(Clone, Serialize)]
@@ -80,25 +80,25 @@ async fn cached<T: Clone>(
     let mut slot = slot.lock().await;
     if let Some(hit) = slot.as_ref()
         && hit.at.elapsed() < TTL
-        {
-            return Ok(hit.value.clone());
+    {
+        return Ok(hit.value.clone());
+    }
+    match fetch.await {
+        Ok(value) => {
+            *slot = Some(Cached { at: Instant::now(), value: value.clone() });
+            Ok(value)
         }
-        match fetch.await {
-            Ok(value) => {
-                *slot = Some(Cached { at: Instant::now(), value: value.clone() });
-                Ok(value)
-            }
-            Err(e) => {
-                let Some(hit) = slot.as_mut() else {
-                    return Err(e);
-                };
-                eprintln!("{what} refresh failed, serving old data: {e}");
-                // Try again in 5 minutes.
-                let retry = Duration::from_secs(300);
-                hit.at = Instant::now().checked_sub(TTL - retry).unwrap_or(hit.at);
-                Ok(hit.value.clone())
-            }
+        Err(e) => {
+            let Some(hit) = slot.as_mut() else {
+                return Err(e);
+            };
+            eprintln!("{what} refresh failed, serving old data: {e}");
+            // Try again in 5 minutes.
+            let retry = Duration::from_secs(300);
+            hit.at = Instant::now().checked_sub(TTL - retry).unwrap_or(hit.at);
+            Ok(hit.value.clone())
         }
+    }
 }
 
 struct AppState {
@@ -106,6 +106,10 @@ struct AppState {
     series: Mutex<HashMap<String, Cached<Series>>>,
     projects: Mutex<Vec<Project>>,
     data_file: PathBuf,
+    /// Needed to add, edit or delete tracker entries.
+    admin_token: Option<String>,
+    /// True when the server accepts connections from other machines.
+    public: bool,
     cdf: Mutex<Option<Cached<CdfSnapshot>>>,
     ppda: Mutex<Option<Cached<PpdaSnapshot>>>,
     population: Mutex<Option<Cached<HashMap<String, u64>>>>,
@@ -114,23 +118,25 @@ struct AppState {
 impl AppState {
     fn new() -> Self {
         let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .user_agent("malawi-data/0.1")
-        .build()
-        .expect("http client");
+            .timeout(Duration::from_secs(30))
+            .user_agent("malawi-data/0.1")
+            .build()
+            .expect("http client");
         let data_file = std::env::var("MALAWI_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data")))
-        .join("projects.json");
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data")))
+            .join("projects.json");
         let projects: Vec<Project> = std::fs::read_to_string(&data_file)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         Self {
             client,
             series: Mutex::new(HashMap::new()),
             projects: Mutex::new(projects),
             data_file,
+            admin_token: std::env::var("ADMIN_TOKEN").ok().filter(|t| !t.is_empty()),
+            public: !host().is_loopback(),
             cdf: Mutex::new(None),
             ppda: Mutex::new(None),
             population: Mutex::new(None),
@@ -149,25 +155,25 @@ async fn load_series(state: &AppState, code: &str) -> Result<Series, String> {
         "https://api.worldbank.org/v2/country/MWI/indicator/{code}?format=json&per_page=100"
     );
     let body: Value = state
-    .client
-    .get(&url)
-    .send()
-    .await
-    .map_err(|e| format!("World Bank request failed: {e}"))?
-    .json()
-    .await
-    .map_err(|e| format!("World Bank returned bad JSON: {e}"))?;
+        .client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("World Bank request failed: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("World Bank returned bad JSON: {e}"))?;
 
     let rows = body
-    .get(1)
-    .and_then(|v| v.as_array())
-    .ok_or_else(|| "World Bank returned no data rows".to_string())?;
+        .get(1)
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "World Bank returned no data rows".to_string())?;
 
     let mut name = CATALOG
-    .iter()
-    .find(|i| i.code == code)
-    .map(|i| i.label.to_string())
-    .unwrap_or_else(|| code.to_string());
+        .iter()
+        .find(|i| i.code == code)
+        .map(|i| i.label.to_string())
+        .unwrap_or_else(|| code.to_string());
     let mut data = Vec::new();
     for row in rows {
         if let Some(n) = row["indicator"]["value"].as_str() {
@@ -190,10 +196,10 @@ async fn load_series(state: &AppState, code: &str) -> Result<Series, String> {
         data,
     };
     state
-    .series
-    .lock()
-    .await
-    .insert(code.to_string(), Cached { at: Instant::now(), value: series.clone() });
+        .series
+        .lock()
+        .await
+        .insert(code.to_string(), Cached { at: Instant::now(), value: series.clone() });
     Ok(series)
 }
 
@@ -219,21 +225,21 @@ async fn overview(State(state): State<Arc<AppState>>) -> Response {
     items.sort_by_key(|(pos, _, _)| *pos);
 
     let indicators: Vec<Value> = items
-    .into_iter()
-    .map(|(_, ind, series)| {
-        json!({
-            "theme": ind.theme,
-            "code": ind.code,
-            "label": ind.label,
-            "unit": ind.unit,
-            "name": series.name,
-            "data": series.data,
+        .into_iter()
+        .map(|(_, ind, series)| {
+            json!({
+                "theme": ind.theme,
+                "code": ind.code,
+                "label": ind.label,
+                "unit": ind.unit,
+                "name": series.name,
+                "data": series.data,
+            })
         })
-    })
-    .collect();
+        .collect();
 
     Json(json!({ "country": "Malawi", "country_code": "MWI", "indicators": indicators }))
-    .into_response()
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -254,12 +260,12 @@ fn csv_response(filename: &str, bytes: Vec<u8>) -> Response {
 /// CSV download. `?indicators=CODE,CODE` picks series; no value exports all.
 async fn export_csv(State(state): State<Arc<AppState>>, Query(q): Query<ExportQuery>) -> Response {
     let requested: Vec<String> = q
-    .indicators
-    .unwrap_or_default()
-    .split(',')
-    .map(|s| s.trim().to_string())
-    .filter(|s| !s.is_empty())
-    .collect();
+        .indicators
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
 
     let chosen: Vec<Indicator> = if requested.is_empty() {
         CATALOG.to_vec()
@@ -268,43 +274,43 @@ async fn export_csv(State(state): State<Arc<AppState>>, Query(q): Query<ExportQu
             return error(StatusCode::BAD_REQUEST, &format!("Unknown indicator code: {bad}"));
         }
         CATALOG
-        .iter()
-        .copied()
-        .filter(|i| requested.contains(&i.code.to_string()))
-        .collect()
+            .iter()
+            .copied()
+            .filter(|i| requested.contains(&i.code.to_string()))
+            .collect()
     };
 
     let mut wtr = csv::Writer::from_writer(Vec::new());
     if wtr
         .write_record(["theme", "indicator_code", "indicator_name", "year", "value"])
         .is_err()
-        {
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
-        }
-        for ind in &chosen {
-            let series = match load_series(&state, ind.code).await {
-                Ok(s) => s,
-                Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
-            };
-            for p in &series.data {
-                if wtr
-                    .write_record([
-                        ind.theme,
-                        ind.code,
-                        series.name.as_str(),
-                                  &p.year.to_string(),
-                                  &p.value.to_string(),
-                    ])
-                    .is_err()
-                    {
-                        return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
-                    }
+    {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
+    }
+    for ind in &chosen {
+        let series = match load_series(&state, ind.code).await {
+            Ok(s) => s,
+            Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
+        };
+        for p in &series.data {
+            if wtr
+                .write_record([
+                    ind.theme,
+                    ind.code,
+                    series.name.as_str(),
+                    &p.year.to_string(),
+                    &p.value.to_string(),
+                ])
+                .is_err()
+            {
+                return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
             }
         }
-        match wtr.into_inner() {
-            Ok(bytes) => csv_response("malawi-world-bank-data.csv", bytes),
-            Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file."),
-        }
+    }
+    match wtr.into_inner() {
+        Ok(bytes) => csv_response("malawi-world-bank-data.csv", bytes),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file."),
+    }
 }
 
 fn error(status: StatusCode, msg: &str) -> Response {
@@ -383,10 +389,10 @@ const HDX_PACKAGE: &str = "https://data.humdata.org/api/3/action/package_show?id
 /// Lowercase letters and digits only, so "Nkhatabay" matches "Nkhata Bay".
 fn name_key(name: &str) -> String {
     let key: String = name
-    .chars()
-    .filter(|c| c.is_alphanumeric())
-    .flat_map(char::to_lowercase)
-    .collect();
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
     match key.as_str() {
         "mzimba" | "mmbelwa" => "mmbelwamzimba".to_string(),
         _ => key,
@@ -395,49 +401,49 @@ fn name_key(name: &str) -> String {
 
 async fn get_ok(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
     client
-    .get(url)
-    .send()
-    .await
-    .and_then(|r| r.error_for_status())
-    .map_err(|e| format!("Request to {url} failed: {e}"))
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("Request to {url} failed: {e}"))
 }
 
 async fn fetch_population(client: &reqwest::Client) -> Result<HashMap<String, u64>, String> {
     // Ask HDX where the current district (admin 2) CSV is.
     let package: Value = get_ok(client, HDX_PACKAGE)
-    .await?
-    .json()
-    .await
-    .map_err(|e| format!("HDX returned bad JSON: {e}"))?;
+        .await?
+        .json()
+        .await
+        .map_err(|e| format!("HDX returned bad JSON: {e}"))?;
     let url = package
-    .pointer("/result/resources")
-    .and_then(|v| v.as_array())
-    .into_iter()
-    .flatten()
-    .filter_map(|r| r["url"].as_str())
-    .find(|u| u.to_lowercase().contains("adm2") && u.to_lowercase().ends_with(".csv"))
-    .ok_or("HDX lists no district population CSV")?;
+        .pointer("/result/resources")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["url"].as_str())
+        .find(|u| u.to_lowercase().contains("adm2") && u.to_lowercase().ends_with(".csv"))
+        .ok_or("HDX lists no district population CSV")?;
     let text = get_ok(client, url)
-    .await?
-    .text()
-    .await
-    .map_err(|e| format!("HDX CSV could not be read: {e}"))?;
+        .await?
+        .text()
+        .await
+        .map_err(|e| format!("HDX CSV could not be read: {e}"))?;
     parse_population(&text)
 }
 
 fn parse_population(text: &str) -> Result<HashMap<String, u64>, String> {
     let mut reader = csv::Reader::from_reader(text.trim_start_matches('\u{feff}').as_bytes());
     let headers: Vec<String> = reader
-    .headers()
-    .map_err(|e| e.to_string())?
-    .iter()
-    .map(|h| h.trim().to_lowercase())
-    .collect();
+        .headers()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|h| h.trim().to_lowercase())
+        .collect();
     let find = |names: &[&str]| names.iter().find_map(|n| headers.iter().position(|h| h == n));
     let (Some(name), Some(total)) = (
         // The HDX file labels its district names "adm2_fr".
         find(&["adm2_fr", "adm2_en", "adm2_name", "admin2name_en"]),
-                                     find(&["t_tl", "total"]),
+        find(&["t_tl", "total"]),
     ) else {
         return Err(format!("Unexpected HDX columns: {headers:?}"));
     };
@@ -546,9 +552,9 @@ fn validate_project(input: ProjectInput) -> Result<ProjectInput, String> {
 /// Today as YYYY-MM-DD (UTC).
 fn today_iso() -> String {
     let secs = std::time::SystemTime::now()
-    .duration_since(std::time::UNIX_EPOCH)
-    .map(|d| d.as_secs())
-    .unwrap_or(0);
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let z = (secs / 86_400) as i64 + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
@@ -569,45 +575,45 @@ async fn save_projects(state: &AppState, projects: &[Project]) -> Result<(), Str
     let tmp = state.data_file.with_extension("json.tmp");
     std::fs::write(&tmp, body).map_err(|e| format!("Could not write the project file: {e}"))?;
     std::fs::rename(&tmp, &state.data_file)
-    .map_err(|e| format!("Could not replace the project file: {e}"))?;
+        .map_err(|e| format!("Could not replace the project file: {e}"))?;
     Ok(())
 }
 
 /// Reference data for the tracker: CDF rules and councils from Annex 5.
 async fn reference(State(state): State<Arc<AppState>>) -> Json<Value> {
     let populations = cached(&state.population, "Population", fetch_population(&state.client))
-    .await
-    .unwrap_or_else(|e| {
-        eprintln!("{e}");
-        HashMap::new()
-    });
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("{e}");
+            HashMap::new()
+        });
     let councils: Vec<Value> = COUNCILS
-    .iter()
-    .map(|(name, region, kind, n)| {
-        let population = populations.get(&name_key(name)).copied();
-        let allocation = CDF_PER_CONSTITUENCY_MWK * *n as f64;
-        json!({
-            "name": name,
-            "region": region,
-            "kind": kind,
-            "constituencies": n,
-            "allocation_mwk": allocation,
-            "population": population,
-            "allocation_per_person_mwk": population
-            .map(|pop| allocation / pop as f64),
+        .iter()
+        .map(|(name, region, kind, n)| {
+            let population = populations.get(&name_key(name)).copied();
+            let allocation = CDF_PER_CONSTITUENCY_MWK * *n as f64;
+            json!({
+                "name": name,
+                "region": region,
+                "kind": kind,
+                "constituencies": n,
+                "allocation_mwk": allocation,
+                "population": population,
+                "allocation_per_person_mwk": population
+                    .map(|pop| allocation / pop as f64),
+            })
         })
-    })
-    .collect();
+        .collect();
     let lines: Vec<Value> = CDF_LINES
-    .iter()
-    .map(|(label, amount)| {
-        json!({
-            "label": label,
-            "amount_mwk": amount,
-            "share_pct": amount / CDF_PER_CONSTITUENCY_MWK * 100.0,
+        .iter()
+        .map(|(label, amount)| {
+            json!({
+                "label": label,
+                "amount_mwk": amount,
+                "share_pct": amount / CDF_PER_CONSTITUENCY_MWK * 100.0,
+            })
         })
-    })
-    .collect();
+        .collect();
     Json(json!({
         "cdf": {
             "per_constituency_mwk": CDF_PER_CONSTITUENCY_MWK,
@@ -616,7 +622,7 @@ async fn reference(State(state): State<Arc<AppState>>) -> Json<Value> {
             "wards": 509,
             "lines": lines,
             "source": "Annex 5, 2026/27 Approved Financial Statement (Ministry of Finance)",
-               "source_url": "https://finance.gov.mw/documents/uploads/2026-06/Doc%203_%202026-27%20Approved%20Financial%20Statement.pdf",
+            "source_url": "https://finance.gov.mw/documents/uploads/2026-06/Doc%203_%202026-27%20Approved%20Financial%20Statement.pdf",
         },
         "councils": councils,
     }))
@@ -627,10 +633,45 @@ async fn list_projects(State(state): State<Arc<AppState>>) -> Response {
     Json(json!({ "projects": projects })).into_response()
 }
 
+/// Address to listen on. Local only unless HOST says otherwise.
+fn host() -> std::net::IpAddr {
+    std::env::var("HOST")
+        .ok()
+        .and_then(|h| h.parse().ok())
+        .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]))
+}
+
+/// Compare without stopping at the first different byte.
+fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// With no token set, writes are allowed only on a local-only server.
+fn may_write(token: Option<&str>, public: bool, sent: &str) -> bool {
+    match token {
+        Some(token) => same_secret(token, sent),
+        None => !public,
+    }
+}
+
+fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    let sent = headers
+        .get("x-admin-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    may_write(state.admin_token.as_deref(), state.public, sent)
+}
+
+const DENIED: &str = "Wrong or missing admin key.";
+
 async fn create_project(
     State(state): State<Arc<AppState>>,
-                        Json(input): Json<ProjectInput>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectInput>,
 ) -> Response {
+    if !authorized(&state, &headers) {
+        return error(StatusCode::UNAUTHORIZED, DENIED);
+    }
     let input = match validate_project(input) {
         Ok(i) => i,
         Err(e) => return error(StatusCode::BAD_REQUEST, &e),
@@ -663,9 +704,13 @@ async fn create_project(
 
 async fn update_project(
     State(state): State<Arc<AppState>>,
-                        Path(id): Path<u64>,
-                        Json(input): Json<ProjectInput>,
+    Path(id): Path<u64>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectInput>,
 ) -> Response {
+    if !authorized(&state, &headers) {
+        return error(StatusCode::UNAUTHORIZED, DENIED);
+    }
     let input = match validate_project(input) {
         Ok(i) => i,
         Err(e) => return error(StatusCode::BAD_REQUEST, &e),
@@ -699,7 +744,14 @@ async fn update_project(
     Json(json!(updated)).into_response()
 }
 
-async fn delete_project(State(state): State<Arc<AppState>>, Path(id): Path<u64>) -> Response {
+async fn delete_project(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<u64>,
+    headers: HeaderMap,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return error(StatusCode::UNAUTHORIZED, DENIED);
+    }
     let mut projects = state.projects.lock().await;
     let Some(pos) = projects.iter().position(|p| p.id == id) else {
         return error(StatusCode::NOT_FOUND, &format!("No project with id {id}"));
@@ -733,35 +785,35 @@ async fn export_projects_csv(State(state): State<Arc<AppState>>) -> Response {
             "updated_at",
         ])
         .is_err()
+    {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
+    }
+    for p in &projects {
+        if wtr
+            .write_record([
+                p.district.as_str(),
+                p.ward.as_str(),
+                p.constituency.as_str(),
+                p.name.as_str(),
+                p.sector.as_str(),
+                p.status.as_str(),
+                &p.budget_mwk.to_string(),
+                &p.progress.to_string(),
+                p.contractor.as_str(),
+                p.funding_source.as_str(),
+                p.source.as_str(),
+                p.notes.as_str(),
+                p.updated_at.as_str(),
+            ])
+            .is_err()
         {
             return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
         }
-        for p in &projects {
-            if wtr
-                .write_record([
-                    p.district.as_str(),
-                              p.ward.as_str(),
-                              p.constituency.as_str(),
-                              p.name.as_str(),
-                              p.sector.as_str(),
-                              p.status.as_str(),
-                              &p.budget_mwk.to_string(),
-                              &p.progress.to_string(),
-                              p.contractor.as_str(),
-                              p.funding_source.as_str(),
-                              p.source.as_str(),
-                              p.notes.as_str(),
-                              p.updated_at.as_str(),
-                ])
-                .is_err()
-                {
-                    return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
-                }
-        }
-        match wtr.into_inner() {
-            Ok(bytes) => csv_response("malawi-projects.csv", bytes),
-            Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file."),
-        }
+    }
+    match wtr.into_inner() {
+        Ok(bytes) => csv_response("malawi-projects.csv", bytes),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file."),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -856,11 +908,11 @@ fn map_site_council(site: &str) -> String {
 
 fn clean_text(s: &str) -> String {
     s.trim()
-    .trim_matches('"')
-    .trim()
-    .split_whitespace()
-    .collect::<Vec<_>>()
-    .join(" ")
+        .trim_matches('"')
+        .trim()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn value_str(v: Option<&Value>) -> String {
@@ -916,10 +968,10 @@ fn parse_cdf_project(p: &Value) -> Option<CdfProject> {
 fn project_flags(p: &CdfProject, today: &str) -> Vec<String> {
     let done = matches!(
         p.status.as_str(),
-                        "completed_practical_completion"
-                        | "closed_fully_completed"
-                        | "operational_in_use"
-                        | "under_defects_liability"
+        "completed_practical_completion"
+            | "closed_fully_completed"
+            | "operational_in_use"
+            | "under_defects_liability"
     );
     let mut flags = Vec::new();
     if p.budget_mwk <= 0.0 {
@@ -990,9 +1042,9 @@ fn record_changes(history: &mut History, projects: &[CdfProject], date: &str) {
                 history.changes.push(Change {
                     id: p.id,
                     date: date.to_string(),
-                                     field: field.to_string(),
-                                     from,
-                                     to,
+                    field: field.to_string(),
+                    from,
+                    to,
                 });
             }
         }
@@ -1041,7 +1093,7 @@ async fn cdf_project(State(state): State<Arc<AppState>>, Path(id): Path<u64>) ->
     changes.retain(|c| c.id == id);
     changes.reverse();
     Json(json!({ "project": project, "changes": changes, "fetched_at": snapshot.fetched_at }))
-    .into_response()
+        .into_response()
 }
 
 async fn fetch_cdf_page(
@@ -1053,18 +1105,18 @@ async fn fetch_cdf_page(
         "{CDF_SITE}/region/{region}/projects/data?per_page=50&page={page}"
     );
     let resp = client
-    .get(&url)
-    .header("Accept", "application/json")
-    .header("X-Requested-With", "XMLHttpRequest")
-    .send()
-    .await
-    .map_err(|e| format!("CDF dashboard request failed: {e}"))?;
+        .get(&url)
+        .header("Accept", "application/json")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .send()
+        .await
+        .map_err(|e| format!("CDF dashboard request failed: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("CDF dashboard returned HTTP {}", resp.status()));
     }
     resp.json::<Value>()
-    .await
-    .map_err(|e| format!("CDF dashboard returned bad JSON: {e}"))
+        .await
+        .map_err(|e| format!("CDF dashboard returned bad JSON: {e}"))
 }
 
 async fn load_cdf(state: &AppState) -> Result<CdfSnapshot, String> {
@@ -1089,10 +1141,10 @@ async fn fetch_cdf(state: &AppState) -> Result<CdfSnapshot, String> {
         match joined {
             Ok(Ok((region, body))) => {
                 let last = body
-                .pointer("/pagination/last_page")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1)
-                .min(40) as u32;
+                    .pointer("/pagination/last_page")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1)
+                    .min(40) as u32;
                 for page in 2..=last {
                     more.push((region.clone(), page));
                 }
@@ -1135,9 +1187,9 @@ async fn fetch_cdf(state: &AppState) -> Result<CdfSnapshot, String> {
     }
     projects.sort_by(|a, b| {
         a.region
-        .cmp(&b.region)
-        .then_with(|| a.district.cmp(&b.district))
-        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .cmp(&b.region)
+            .then_with(|| a.district.cmp(&b.district))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     let snapshot = CdfSnapshot {
         count: projects.len(),
@@ -1187,39 +1239,39 @@ async fn cdf_projects_csv(State(state): State<Arc<AppState>>) -> Response {
             "source_url",
         ])
         .is_err()
+    {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
+    }
+    for p in &snapshot.projects {
+        if wtr
+            .write_record([
+                p.region.as_str(),
+                p.district.as_str(),
+                p.constituency.as_str(),
+                p.location.as_str(),
+                p.name.as_str(),
+                p.coverage.as_str(),
+                p.sector.as_str(),
+                p.category.as_str(),
+                p.status.as_str(),
+                p.status_label.as_str(),
+                &p.budget_mwk.to_string(),
+                &p.spent_mwk.to_string(),
+                &p.progress.to_string(),
+                p.financial_year.as_str(),
+                p.start_date.as_str(),
+                p.end_date.as_str(),
+                p.url.as_str(),
+            ])
+            .is_err()
         {
             return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
         }
-        for p in &snapshot.projects {
-            if wtr
-                .write_record([
-                    p.region.as_str(),
-                              p.district.as_str(),
-                              p.constituency.as_str(),
-                              p.location.as_str(),
-                              p.name.as_str(),
-                              p.coverage.as_str(),
-                              p.sector.as_str(),
-                              p.category.as_str(),
-                              p.status.as_str(),
-                              p.status_label.as_str(),
-                              &p.budget_mwk.to_string(),
-                              &p.spent_mwk.to_string(),
-                              &p.progress.to_string(),
-                              p.financial_year.as_str(),
-                              p.start_date.as_str(),
-                              p.end_date.as_str(),
-                              p.url.as_str(),
-                ])
-                .is_err()
-                {
-                    return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file.");
-                }
-        }
-        match wtr.into_inner() {
-            Ok(bytes) => csv_response("malawi-cdf-dashboard-projects.csv", bytes),
-            Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file."),
-        }
+    }
+    match wtr.into_inner() {
+        Ok(bytes) => csv_response("malawi-cdf-dashboard-projects.csv", bytes),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build the CSV file."),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1314,9 +1366,9 @@ fn strip_tags(s: &str) -> String {
 
 fn clean_html(s: &str) -> String {
     decode_entities(&strip_tags(s))
-    .split_whitespace()
-    .collect::<Vec<_>>()
-    .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Read every table row from the first tbody of a PPDA notices page.
@@ -1356,12 +1408,12 @@ fn parse_ppda_rows(html: &str) -> Vec<Vec<(String, String)>> {
             cc = &c_rest[c_end + 5..];
             let text = clean_html(cell);
             let href = cell
-            .find("href=\"")
-            .and_then(|i| {
-                let h = &cell[i + 6..];
-                h.find('"').map(|j| decode_entities(&h[..j]).trim().to_string())
-            })
-            .unwrap_or_default();
+                .find("href=\"")
+                .and_then(|i| {
+                    let h = &cell[i + 6..];
+                    h.find('"').map(|j| decode_entities(&h[..j]).trim().to_string())
+                })
+                .unwrap_or_default();
             cells.push((text, href));
         }
         if !cells.is_empty() {
@@ -1376,7 +1428,7 @@ fn parse_ppda_rows(html: &str) -> Vec<Vec<(String, String)>> {
 fn map_ppda_institution(institution: &str) -> String {
     let inst = institution.trim();
     let looks_council =
-    inst.contains("Council") || inst.contains("Municipality") || inst.contains("Municipal");
+        inst.contains("Council") || inst.contains("Municipality") || inst.contains("Municipal");
     if !looks_council {
         return String::new();
     }
@@ -1398,11 +1450,11 @@ fn map_ppda_institution(institution: &str) -> String {
 fn parse_ppda_notice(kind: &str, cells: &[(String, String)]) -> Option<Notice> {
     let cell = |i: usize| cells.get(i).map(|(t, _)| t.clone()).unwrap_or_default();
     let url = cells
-    .iter()
-    .rev()
-    .find(|(_, h)| !h.is_empty())
-    .map(|(_, h)| h.clone())
-    .unwrap_or_default();
+        .iter()
+        .rev()
+        .find(|(_, h)| !h.is_empty())
+        .map(|(_, h)| h.clone())
+        .unwrap_or_default();
     let (title, institution, reference, publish_date, closing_date, financial_year) = match kind {
         "tender" => (cell(0), cell(1), cell(2), cell(3), cell(4), String::new()),
         "award" => (cell(0), cell(1), cell(2), cell(3), String::new(), String::new()),
@@ -1419,16 +1471,16 @@ fn parse_ppda_notice(kind: &str, cells: &[(String, String)]) -> Option<Notice> {
     };
     Some(Notice {
         kind: kind.to_string(),
-         kind_label: kind_label.to_string(),
-         title,
-         institution,
-         reference,
-         publish_date,
-         closing_date,
-         financial_year,
-         url,
-         council: !district.is_empty(),
-         district,
+        kind_label: kind_label.to_string(),
+        title,
+        institution,
+        reference,
+        publish_date,
+        closing_date,
+        financial_year,
+        url,
+        council: !district.is_empty(),
+        district,
     })
 }
 
@@ -1439,23 +1491,23 @@ async fn fetch_ppda_table(
 ) -> Result<Vec<Notice>, String> {
     let url = format!("{PPDA_SITE}/{path}");
     let resp = client
-    .get(&url)
-    .header("Accept", "text/html")
-    .send()
-    .await
-    .map_err(|e| format!("PPDA request failed: {e}"))?;
+        .get(&url)
+        .header("Accept", "text/html")
+        .send()
+        .await
+        .map_err(|e| format!("PPDA request failed: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("PPDA returned HTTP {}", resp.status()));
     }
     let html = resp
-    .text()
-    .await
-    .map_err(|e| format!("PPDA returned bad text: {e}"))?;
+        .text()
+        .await
+        .map_err(|e| format!("PPDA returned bad text: {e}"))?;
     let rows = parse_ppda_rows(&html);
     let notices: Vec<Notice> = rows
-    .iter()
-    .filter_map(|cells| parse_ppda_notice(kind, cells))
-    .collect();
+        .iter()
+        .filter_map(|cells| parse_ppda_notice(kind, cells))
+        .collect();
     if notices.is_empty() {
         return Err(format!("No notices found on PPDA page /{path}"));
     }
@@ -1519,25 +1571,25 @@ struct SourceInfo {
 const SOURCES: &[SourceInfo] = &[
     // Projects and money
     SourceInfo { category: "Projects and money", name: "CDF dashboard", url: "https://cdf.local.gov.mw/projects", description: "Published CDF projects by council and constituency: title, budget, amount spent, progress and status. The app loads the list live in the Projects tracker.", status: "live", status_label: "Live in this app" },
-SourceInfo { category: "Projects and money", name: "Ministry of Finance", url: "https://finance.gov.mw/", description: "National budget and the 2026/27 Approved Financial Statement. Annex 5 gives CDF allocations for each of the 36 councils. These figures are built into this app.", status: "included", status_label: "Figures included" },
-SourceInfo { category: "Projects and money", name: "PPDA", url: "https://ppda.mw/", description: "Public procurement notices, award notices and intentions to award from all public institutions, including council CDF tenders. The app loads the three notice lists live in the Projects tracker.", status: "live", status_label: "Live in this app" },
-SourceInfo { category: "Projects and money", name: "National Planning Commission", url: "https://npc.mw/", description: "Malawi 2063 (MW2063) vision, pillars, flagship projects and implementation plans.", status: "link", status_label: "Reference link" },
-SourceInfo { category: "Projects and money", name: "Reserve Bank of Malawi", url: "https://www.rbm.mw/", description: "Inflation, exchange rates, interest rates, monetary policy statements and financial statistics.", status: "link", status_label: "Reference link" },
-// Local government
-SourceInfo { category: "Local government", name: "Ministry of Local Government", url: "https://localgovt.gov.mw/", description: "CDF guidelines, council oversight and local government policy. The ministry runs the CDF dashboard.", status: "link", status_label: "Reference link" },
-SourceInfo { category: "Local government", name: "NLGFC", url: "https://www.nlgfc.gov.mw/nlgfc-website/", description: "National Local Government Finance Committee: CDF transfers and disbursements, financial reports, audit reports and project documents.", status: "link", status_label: "Reference link" },
-// Statistics, maps and elections
-SourceInfo { category: "Statistics, maps and elections", name: "National Statistical Office", url: "https://nsomalawi.mw/", description: "2018 census reports by district and Traditional Authority, household surveys and statistical releases. Ask NSO for ward-level tables.", status: "link", status_label: "Reference link" },
-SourceInfo { category: "Statistics, maps and elections", name: "HDX population data", url: "https://data.humdata.org/dataset/cod-ps-mwi", description: "2023 district and city population projections from the HDX Common Operational Dataset, based on the NSO 2018 census. The Districts tab uses these figures with CDF allocations.", status: "live", status_label: "Live in this app" },
-SourceInfo { category: "Statistics, maps and elections", name: "MASDAP", url: "https://www.masdap.mw/", description: "Malawi Spatial Data Platform: maps and spatial data such as boundaries, facilities, roads and hazards.", status: "link", status_label: "Reference link" },
-SourceInfo { category: "Statistics, maps and elections", name: "Malawi Electoral Commission", url: "https://mec.org.mw/", description: "Ward and constituency boundaries, councillors, MPs and election results. The app uses the 2025 boundary counts: 229 constituencies and 509 wards.", status: "included", status_label: "Figures included" },
-// Sectors and general
-SourceInfo { category: "Sectors and general", name: "Malawi Government portal", url: "https://malawi.gov.mw/", description: "Entry point to ministries, departments and agencies, and official news and documents.", status: "link", status_label: "Reference link" },
-SourceInfo { category: "Sectors and general", name: "Ministry of Health", url: "https://health.gov.mw/", description: "Health policy, service data and reports that help check health projects.", status: "link", status_label: "Reference link" },
-SourceInfo { category: "Sectors and general", name: "Ministry of Education", url: "https://education.gov.mw/", description: "Education policy, school data and reports that help check education projects.", status: "link", status_label: "Reference link" },
-SourceInfo { category: "Sectors and general", name: "Roads Authority", url: "https://ra.org.mw/", description: "Road network information, road projects and maintenance plans.", status: "link", status_label: "Reference link" },
-SourceInfo { category: "Sectors and general", name: "Parliament of Malawi", url: "https://parliament.gov.mw/", description: "MPs by constituency, bills, committee reports and questions. Use it to check who represents a constituency.", status: "link", status_label: "Reference link" },
-SourceInfo { category: "Sectors and general", name: "World Bank Open Data", url: "https://data.worldbank.org/country/malawi", description: "National time series for Malawi: GDP, poverty, health, education and infrastructure. The National indicators tab uses these data.", status: "live", status_label: "Live in this app" },
+    SourceInfo { category: "Projects and money", name: "Ministry of Finance", url: "https://finance.gov.mw/", description: "National budget and the 2026/27 Approved Financial Statement. Annex 5 gives CDF allocations for each of the 36 councils. These figures are built into this app.", status: "included", status_label: "Figures included" },
+    SourceInfo { category: "Projects and money", name: "PPDA", url: "https://ppda.mw/", description: "Public procurement notices, award notices and intentions to award from all public institutions, including council CDF tenders. The app loads the three notice lists live in the Projects tracker.", status: "live", status_label: "Live in this app" },
+    SourceInfo { category: "Projects and money", name: "National Planning Commission", url: "https://npc.mw/", description: "Malawi 2063 (MW2063) vision, pillars, flagship projects and implementation plans.", status: "link", status_label: "Reference link" },
+    SourceInfo { category: "Projects and money", name: "Reserve Bank of Malawi", url: "https://www.rbm.mw/", description: "Inflation, exchange rates, interest rates, monetary policy statements and financial statistics.", status: "link", status_label: "Reference link" },
+    // Local government
+    SourceInfo { category: "Local government", name: "Ministry of Local Government", url: "https://localgovt.gov.mw/", description: "CDF guidelines, council oversight and local government policy. The ministry runs the CDF dashboard.", status: "link", status_label: "Reference link" },
+    SourceInfo { category: "Local government", name: "NLGFC", url: "https://www.nlgfc.gov.mw/nlgfc-website/", description: "National Local Government Finance Committee: CDF transfers and disbursements, financial reports, audit reports and project documents.", status: "link", status_label: "Reference link" },
+    // Statistics, maps and elections
+    SourceInfo { category: "Statistics, maps and elections", name: "National Statistical Office", url: "https://nsomalawi.mw/", description: "2018 census reports by district and Traditional Authority, household surveys and statistical releases. Ask NSO for ward-level tables.", status: "link", status_label: "Reference link" },
+    SourceInfo { category: "Statistics, maps and elections", name: "HDX population data", url: "https://data.humdata.org/dataset/cod-ps-mwi", description: "2023 district and city population projections from the HDX Common Operational Dataset, based on the NSO 2018 census. The Districts tab uses these figures with CDF allocations.", status: "live", status_label: "Live in this app" },
+    SourceInfo { category: "Statistics, maps and elections", name: "MASDAP", url: "https://www.masdap.mw/", description: "Malawi Spatial Data Platform: maps and spatial data such as boundaries, facilities, roads and hazards.", status: "link", status_label: "Reference link" },
+    SourceInfo { category: "Statistics, maps and elections", name: "Malawi Electoral Commission", url: "https://mec.org.mw/", description: "Ward and constituency boundaries, councillors, MPs and election results. The app uses the 2025 boundary counts: 229 constituencies and 509 wards.", status: "included", status_label: "Figures included" },
+    // Sectors and general
+    SourceInfo { category: "Sectors and general", name: "Malawi Government portal", url: "https://malawi.gov.mw/", description: "Entry point to ministries, departments and agencies, and official news and documents.", status: "link", status_label: "Reference link" },
+    SourceInfo { category: "Sectors and general", name: "Ministry of Health", url: "https://health.gov.mw/", description: "Health policy, service data and reports that help check health projects.", status: "link", status_label: "Reference link" },
+    SourceInfo { category: "Sectors and general", name: "Ministry of Education", url: "https://education.gov.mw/", description: "Education policy, school data and reports that help check education projects.", status: "link", status_label: "Reference link" },
+    SourceInfo { category: "Sectors and general", name: "Roads Authority", url: "https://ra.org.mw/", description: "Road network information, road projects and maintenance plans.", status: "link", status_label: "Reference link" },
+    SourceInfo { category: "Sectors and general", name: "Parliament of Malawi", url: "https://parliament.gov.mw/", description: "MPs by constituency, bills, committee reports and questions. Use it to check who represents a constituency.", status: "link", status_label: "Reference link" },
+    SourceInfo { category: "Sectors and general", name: "World Bank Open Data", url: "https://data.worldbank.org/country/malawi", description: "National time series for Malawi: GDP, poverty, health, education and infrastructure. The National indicators tab uses these data.", status: "live", status_label: "Live in this app" },
 ];
 
 /// Simplified district and city boundaries (HDX COD-AB, 2023), embedded so the map works without extra downloads.
@@ -1580,29 +1632,29 @@ async fn main() {
     let dist = concat!(env!("CARGO_MANIFEST_DIR"), "/frontend/dist");
 
     let app = Router::new()
-    .route("/api/overview", get(overview))
-    .route("/api/export.csv", get(export_csv))
-    .route("/api/reference", get(reference))
-    .route("/api/projects", get(list_projects).post(create_project))
-    .route("/api/projects.csv", get(export_projects_csv))
-    .route("/api/projects/{id}", put(update_project).delete(delete_project))
-    .route("/api/cdf/projects", get(cdf_projects))
-    .route("/api/cdf/projects/{id}", get(cdf_project))
-    .route("/api/cdf/projects.csv", get(cdf_projects_csv))
-    .route("/api/ppda/notices", get(ppda_notices))
-    .route("/api/sources", get(sources))
-    .route("/api/map/districts", get(map_districts))
-    .fallback_service(ServeDir::new(dist))
-    .with_state(state);
+        .route("/api/overview", get(overview))
+        .route("/api/export.csv", get(export_csv))
+        .route("/api/reference", get(reference))
+        .route("/api/projects", get(list_projects).post(create_project))
+        .route("/api/projects.csv", get(export_projects_csv))
+        .route("/api/projects/{id}", put(update_project).delete(delete_project))
+        .route("/api/cdf/projects", get(cdf_projects))
+        .route("/api/cdf/projects/{id}", get(cdf_project))
+        .route("/api/cdf/projects.csv", get(cdf_projects_csv))
+        .route("/api/ppda/notices", get(ppda_notices))
+        .route("/api/sources", get(sources))
+        .route("/api/map/districts", get(map_districts))
+        .fallback_service(ServeDir::new(dist))
+        .with_state(state);
 
     let port: u16 = std::env::var("PORT")
-    .ok()
-    .and_then(|p| p.parse().ok())
-    .filter(|p: &u16| *p != 0)
-    .unwrap_or(8080);
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .filter(|p: &u16| *p != 0)
+        .unwrap_or(8080);
+    let addr = std::net::SocketAddr::new(host(), port);
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind port");
-    println!("Malawi development data app: http://127.0.0.1:{port}");
+    println!("Chitukuko: http://{addr}");
     axum::serve(listener, app).await.expect("server");
 }
 
@@ -1613,6 +1665,14 @@ mod tests {
         let m = super::parse_population("ADM2_EN,T_TL\nMzimba,10\nNkhatabay,\"1,200\"\n").unwrap();
         assert_eq!(m[&super::name_key("M'mbelwa (Mzimba)")], 10);
         assert_eq!(m[&super::name_key("Nkhata Bay")], 1200);
+    }
+
+    #[test]
+    fn write_access() {
+        assert!(super::may_write(None, false, ""));
+        assert!(!super::may_write(None, true, ""));
+        assert!(super::may_write(Some("k3y"), true, "k3y"));
+        assert!(!super::may_write(Some("k3y"), false, "nope"));
     }
 
     #[test]
@@ -1636,7 +1696,7 @@ mod tests {
     #[test]
     fn parses_hdx_headers() {
         let csv = "year,iso3,adm0_fr,adm0_pcode,adm1_fr,adm1_pcode,adm2_fr,adm2_pcode,f_tl,m_tl,t_tl\n\
-2023,MWI,Malawi,MW,Central,MW2,Dedza,MW201,2,1,3\n";
+                   2023,MWI,Malawi,MW,Central,MW2,Dedza,MW201,2,1,3\n";
         let m = super::parse_population(csv).unwrap();
         assert_eq!(m[&super::name_key("Dedza")], 3);
     }

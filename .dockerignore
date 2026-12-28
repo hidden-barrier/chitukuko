@@ -1,0 +1,8 @@
+target
+frontend/target
+frontend/dist
+data
+.git
+.cloud-attachments
+.freebuff
+**/*.kate-swp
