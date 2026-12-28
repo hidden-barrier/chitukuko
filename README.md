@@ -4,6 +4,8 @@ Development indices for Malawi: national indicators, district figures and CDF pr
 
 *Chitukuko* means "development" in Chichewa.
 
+**Live:** <https://chitukuko.onrender.com/> (free hosting, so the first visit after a quiet spell takes a while)
+
 ## Features
 
 - **National indicators:** World Bank time series with CSV export.
@@ -36,7 +38,9 @@ Then open <http://127.0.0.1:8080>. The backend serves the built frontend, so reb
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PORT` | `8080` | Port to listen on (localhost only) |
+| `PORT` | `8080` | Port to listen on |
+| `HOST` | `127.0.0.1` | Address to listen on. Use `0.0.0.0` to accept outside connections |
+| `ADMIN_TOKEN` | not set | Admin key needed to add, edit or delete tracker entries |
 | `MALAWI_DATA_DIR` | `./data` in the project folder | Where tracker entries and change history are saved |
 
 Back up the data folder. It is not in git.
@@ -58,9 +62,13 @@ Each source keeps its own terms of use; check them before reusing the data. The 
 
 This is an independent project, not a government service. Figures can differ from official records, and a flag means a figure is worth checking, not that anything is wrong.
 
-## Before deploying
+## Deploying
 
-The tracker's add, edit and delete routes have **no authentication**. Do not expose the app publicly until they are protected.
+The `Dockerfile` builds the frontend and backend into one image.
+
+Set `ADMIN_TOKEN` to a long random value, for example from `openssl rand -hex 24`. If the server accepts outside connections and no token is set, the tracker is read-only. **Behind a reverse proxy on the same machine, always set the token**, because the server cannot tell that visitors are remote.
+
+Tracker entries and change history are saved in `/data` inside the container. Mount persistent storage there, or they are lost when the container is replaced. This includes Render's free tier.
 
 ## Photo credits
 
