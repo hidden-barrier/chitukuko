@@ -30,8 +30,8 @@ body {
   line-height: 1.55;
   color: var(--ink);
   background:
-    radial-gradient(1200px 460px at 50% -180px, #dcecdf 0%, rgba(220, 236, 223, 0) 72%),
-    var(--bg);
+  radial-gradient(1200px 460px at 50% -180px, #dcecdf 0%, rgba(220, 236, 223, 0) 72%),
+  var(--bg);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -77,8 +77,8 @@ h4 { font-size: .88rem; font-weight: 650; }
   background: linear-gradient(
     to right,
     var(--ink) 0 33.33%,
-    var(--red) 33.33% 66.66%,
-    var(--green) 66.66% 100%
+                              var(--red) 33.33% 66.66%,
+                              var(--green) 66.66% 100%
   );
 }
 .header-inner {
@@ -86,7 +86,7 @@ h4 { font-size: .88rem; font-weight: 650; }
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-   flex-wrap: wrap;
+  flex-wrap: wrap;
   padding-top: 13px;
   padding-bottom: 13px;
 }
@@ -969,3 +969,27 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .table-wrap td:first-child { min-width: 160px; max-width: 190px; }
 }
+
+/* Project page (opened from a #cdf/ID link) */
+.detail-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  overflow: auto;
+  padding: 24px 16px;
+  background: rgba(9, 36, 25, .55);
+}
+.detail-card {
+  max-width: 680px;
+  margin: 0 auto;
+  background: var(--card);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.detail-card ul { margin: 0; padding-left: 18px; }
+.detail-actions { display: flex; gap: 8px; flex-wrap: wrap; }
